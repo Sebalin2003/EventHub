@@ -1,6 +1,6 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { User, UserRole } from '../identity/entities/user.entity.js';
 import { ScryptHashStrategy } from '../identity/strategies/scrypt-hash.strategy.js';
 import { Event, EventModality, EventStatus } from './entities/event.entity.js';
@@ -65,6 +65,7 @@ const users = [
 @Injectable()
 export class EventSeed implements OnModuleInit {
   private readonly hash = new ScryptHashStrategy();
+  private readonly logger = new Logger(EventSeed.name);
 
   constructor(
     @InjectRepository(Event) private readonly eventRepository: Repository<Event>,
@@ -143,5 +144,34 @@ export class EventSeed implements OnModuleInit {
         ticketTypes: ticketTypes.map(([id, name, price, totalQuantity, sold]) => ({ id, eventId: legacyId, name, description: name, price, totalQuantity, sold, status: sold >= totalQuantity ? 'VENDIDO' as const : 'DISPONIBLE' as const })),
       });
     }
+
+    await this.refreshSeedDates(shiftDays);
+  }
+
+  /**
+   * El corrimiento de fechas solo se aplicaba al insertar: una base creada antes (volumen de
+   * Docker o base en la nube) conservaba fechas ya pasadas y la API rechazaba todas las compras
+   * con 409. Si algún evento del seed ya empezó, se vuelven a correr TODOS los eventos del seed,
+   * con el mismo cálculo que la web, así mantienen el orden y quedan alineados con el frontend.
+   * Los eventos creados por organizadores no se tocan.
+   */
+  async refreshSeedDates(shiftDays = seedShiftDays(), now = Date.now()): Promise<number> {
+    const seedEvents = await this.eventRepository.find({
+      where: { legacyId: In(events.map(([legacyId]) => legacyId)) },
+    });
+    if (!seedEvents.some(event => new Date(event.date).getTime() <= now)) return 0;
+
+    let updated = 0;
+    for (const [legacyId, , , , , date, endDate] of events) {
+      const event = seedEvents.find(item => item.legacyId === legacyId);
+      if (!event) continue;
+      await this.eventRepository.update(event.id, {
+        date: shiftSeedDate(date, shiftDays),
+        endDate: shiftSeedDate(endDate, shiftDays),
+      });
+      updated += 1;
+    }
+    this.logger.log(`Fechas del seed actualizadas: ${updated} eventos corridos ${shiftDays} días (había eventos ya iniciados).`);
+    return updated;
   }
 }
