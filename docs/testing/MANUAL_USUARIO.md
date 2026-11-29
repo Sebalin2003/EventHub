@@ -69,6 +69,17 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 
 ## 3. Tareas del asistente
 
+### Tarea A0 — Crear una cuenta
+
+1. En http://localhost:5173, presionar **Iniciar sesión** (arriba a la derecha).
+2. Debajo del formulario, en «¿No tenés cuenta?», presionar **Crear cuenta**.
+3. Completar **Nombre**, **Apellido**, un **Email** que no esté registrado, una **Contraseña** de al menos 8 caracteres y repetirla en **Repetir contraseña**.
+4. Presionar **Crear cuenta**.
+
+**Resultado esperado:** aparece el aviso «Cuenta creada. ¡Te damos la bienvenida, …!», vuelve al catálogo con la sesión iniciada y se ve el nombre en la barra superior. La cuenta nueva tiene rol **Asistente** y puede comprar entradas, guardar favoritos y ver sus compras.
+
+**Errores esperados:** con campos vacíos se muestra «Este campo es obligatorio.»; si las contraseñas no coinciden, «Las contraseñas no coinciden.»; con un email ya registrado (por ejemplo `maria@eventhub.com.ar`), «Ya existe una cuenta con ese email.» y no se inicia sesión.
+
 ### Tarea A1 — Iniciar sesión
 
 1. En http://localhost:5173, presionar **Iniciar sesión** (arriba a la derecha).

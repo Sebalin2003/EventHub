@@ -9,7 +9,7 @@
 - **Repositorio GitHub:** [https://github.com/Sebalin2003/EventHub](https://github.com/Sebalin2003/EventHub)
 - **Tag de Release:** `v1.0-final` (se mueve una única vez a la punta de `main` con CI en verde, en la etapa 8). El tag `v1.0-testing` conserva la entrega anterior.
 - **Pipeline de CI (GitHub Actions):** [workflow CI](https://github.com/Sebalin2003/EventHub/actions/workflows/ci.yml); run vigente: [46165701834](https://github.com/Sebalin2003/EventHub/actions/runs/46165701834), 28/11/2026, commit `65e0dd8`, **6/6 jobs exitosos** en 12 min 05 s.
-- **Suite E2E / Responsive / Accesibilidad:** `apps/web/e2e/` (Playwright + axe-core, 18 pruebas verdes)
+- **Suite E2E / Responsive / Accesibilidad:** `apps/web/e2e/` (Playwright + axe-core: 18 pruebas verdes en el run `46165701834`; desde el 29/11 son 21 con el registro de cuentas, 21/21 verificado en local el 29/11/2026; pendiente del próximo run de CI)
 - **Evidencia Lighthouse:** `docs/evidencias/lighthouse-home-desktop.json` y `docs/evidencias/lighthouse-home-mobile.json` (100/100 en Accessibility)
 - **Manual de usuario:** [MANUAL_USUARIO.md](./MANUAL_USUARIO.md)
 - **Prueba exploratoria:** [PRUEBA_EXPLORATORIA.md](./PRUEBA_EXPLORATORIA.md)
@@ -42,7 +42,7 @@
 1. **Pruebas Unitarias y de Dominio:** Cobertura de lógica de negocio, validaciones, factorías, estrategias criptográficas y máquina de estados (State Pattern).
 2. **Pruebas de Integración:** verificación de repositorios TypeORM y suite dedicada contra PostgreSQL y RabbitMQ reales (`integration-real-deps.e2e-spec.ts`, 17 tests), además de consumidores AMQP, topología DLQ y adaptadores de pasarela de pago (`soap-contract.e2e-spec.ts`, 9 tests contra un servidor SOAP real).
 3. **Pruebas de Contrato y API:** OpenAPI 3.1 publicado en `GET /openapi.json`, WSDL de pagos y colección Postman versionada con casos de éxito y error por endpoint. La colección se ejecuta con Newman dentro del CI contra la API levantada con PostgreSQL y RabbitMQ reales.
-4. **Pruebas de Punta a Punta (E2E):** 18 pruebas Playwright en 3 archivos (6 críticas, 3 responsive y 9 de accesibilidad), 18/18 en el run `46165701834` sin reintentos. Las suites E2E de API corren tres veces en el job de build y tests. La integración usa PostgreSQL y RabbitMQ de CI; SOAP y geocodificación se prueban mediante servicios mock del proyecto.
+4. **Pruebas de Punta a Punta (E2E):** 18 pruebas Playwright en 3 archivos (6 críticas, 3 responsive y 9 de accesibilidad), 18/18 en el run `46165701834` sin reintentos. El 29/11 se sumaron 3 por el registro de cuentas (A7, A8 y la auditoría axe del formulario): 21 pruebas (8 críticas, 3 responsive y 10 de accesibilidad), 21/21 verificado en local el 29/11/2026; pendiente del próximo run de CI. Las suites E2E de API corren tres veces en el job de build y tests. La integración usa PostgreSQL y RabbitMQ de CI; SOAP y geocodificación se prueban mediante servicios mock del proyecto.
 5. **Pruebas No Funcionales:** Gitleaks, smoke Docker, k6 y ZAP corren en el CI y pasaron en el run `46165701834`. La carga k6 incluye ahora crear orden y pagar: p95 263,79 ms y `http_req_failed` 0,00 %. Lighthouse cuenta con evidencia del 12/11.
 
 ### 1.3 Entornos y Datos de Prueba
@@ -85,7 +85,7 @@
 
 ## 2. Eje A — Historias de usuario, prioridad MOSCOW y criterios de aceptación
 
-Las historias se priorizan con **MOSCOW** (Must / Should / Could / Won't). La matriz de 43 criterios contiene evidencia técnica respaldada por el run `46165701834`. Las actividades que dependen del docente (prueba del manual y prueba exploratoria) se registran aparte y no se declaran ejecutadas.
+Las historias se priorizan con **MOSCOW** (Must / Should / Could / Won't). La matriz de 45 criterios contiene evidencia técnica respaldada por el run `46165701834`; los 2 criterios de registro (HU-09-C6 y HU-09-C7) están verificado en local el 29/11/2026; pendiente del próximo run de CI. Las actividades que dependen del docente (prueba del manual y prueba exploratoria) se registran aparte y no se declaran ejecutadas.
 
 ### 2.1 Historias de usuario del alcance
 
@@ -157,6 +157,8 @@ Las historias se priorizan con **MOSCOW** (Must / Should / Could / Won't). La ma
 - **HU-09-C3 (error):** Dado una contraseña incorrecta, Cuando intenta ingresar, Entonces ve «Credenciales inválidas», no se guarda token y permanece en el login.
 - **HU-09-C4 (error):** Dado un email inexistente, Cuando inicia sesión, Entonces la API responde 401 Unauthorized.
 - **HU-09-C5 (error):** Dado un usuario ATTENDEE, Cuando invoca un endpoint de ADMIN, Entonces responde 403 Forbidden (BFLA).
+- **HU-09-C6 (camino feliz):** Dado un visitante sin cuenta, Cuando completa nombre, apellido, un email no registrado y una contraseña de al menos 8 caracteres confirmada, Entonces la API crea la cuenta con rol ATTENDEE (201), se inicia sesión con un JWT real y aparece su nombre en la barra superior.
+- **HU-09-C7 (error):** Dado el formulario de registro, Cuando hay campos vacíos o las contraseñas no coinciden, Entonces se muestran los errores por campo sin llamar a la API; y Cuando el email ya está registrado, Entonces la API responde 409, se muestra «Ya existe una cuenta con ese email.» y no se guarda token.
 
 #### HU-10 — Gestión de eventos del organizador (MUST)
 - **HU-10-C1 (camino feliz):** Dado un organizador autenticado, Cuando completa el asistente de 5 pasos y publica, Entonces el evento aparece en «Mis eventos» con estado «Publicado».
@@ -209,6 +211,8 @@ Las historias se priorizan con **MOSCOW** (Must / Should / Could / Won't). La ma
 | HU-09-C3 | Playwright `critical-flows.spec.ts` A5 + `identity.service.spec.ts` (401) | PASA |
 | HU-09-C4 | `identity.service.spec.ts` (usuario inexistente 401) | PASA |
 | HU-09-C5 | `security-resilience.spec.ts` (BFLA 403) | PASA |
+| HU-09-C6 | Playwright `critical-flows.spec.ts` A7 + `apps/web/src/api/auth.test.ts` | PASA (verificado en local el 29/11/2026; pendiente del próximo run de CI) |
+| HU-09-C7 | Playwright `critical-flows.spec.ts` A8 + `apps/web/src/api/auth.test.ts` | PASA (verificado en local el 29/11/2026; pendiente del próximo run de CI) |
 | HU-10-C1 | Playwright `critical-flows.spec.ts` A4 | PASA |
 | HU-10-C2 | `events.service.spec.ts` (publishOwned + notificación) | PASA |
 | HU-10-C3 | `events.service.spec.ts` (evento ajeno 403) | PASA |
@@ -218,7 +222,7 @@ Las historias se priorizan con **MOSCOW** (Must / Should / Could / Won't). La ma
 | HU-11-C3 | Playwright `a11y.spec.ts` (9 pantallas axe WCAG 2.2 AA) | PASA |
 | HU-11-C4 | Lighthouse 13.6.0 Accessibility: 100 desktop / 100 mobile (`docs/evidencias/lighthouse-home-*.json`) | PASA |
 
-**Resultado registrado en la matriz:** 43 criterios trazados; 21 negativos (48,8 %). Los estados técnicos de la matriz no certifican el estado actual de CI ni sustituyen la ejecución docente pendiente.
+**Resultado registrado en la matriz:** 45 criterios trazados; 22 negativos (48,9 %). Los estados técnicos de la matriz no certifican el estado actual de CI ni sustituyen la ejecución docente pendiente.
 
 ### 2.4 Escenarios críticos automatizados de punta a punta
 
@@ -232,6 +236,8 @@ Los escenarios corren contra el stack Docker (web + API + PostgreSQL + RabbitMQ)
 | **A4** | Organizador crea y publica un evento con el asistente de 5 pasos | `apps/web/e2e/critical-flows.spec.ts` |
 | **A5** | Login rechaza credenciales inválidas sin otorgar sesión | `apps/web/e2e/critical-flows.spec.ts` |
 | **A6** | Staff valida una entrada y detecta el segundo uso | `apps/web/e2e/critical-flows.spec.ts` |
+| **A7** | Un visitante crea su cuenta contra la API real y queda con sesión iniciada | `apps/web/e2e/critical-flows.spec.ts` |
+| **A8** | El registro valida el formulario y rechaza un email ya registrado (409) sin otorgar sesión | `apps/web/e2e/critical-flows.spec.ts` |
 
 Además, se conservan los 6 escenarios de integración lógica de la API (`apps/api/test/critical-scenarios.e2e-spec.ts`), que se ejecutan en el job de build/tests. Los anteriores no reemplazan a los de Playwright: los nuevos sí atraviesan HTTP, base de datos y navegador reales.
 
@@ -257,7 +263,7 @@ Evidencia versionada: `apps/web/e2e/a11y.spec.ts`, `apps/web/e2e/responsive.spec
 
 ## 3. Especificación de Casos de Prueba
 
-> **Criterio de casos negativos:** la matriz clasifica 21 de 43 criterios como negativos (48,8 %). La clasificación se refiere a criterios trazados, no al porcentaje de tests automatizados etiquetados como negativos.
+> **Criterio de casos negativos:** la matriz clasifica 22 de 45 criterios como negativos (48,9 %). La clasificación se refiere a criterios trazados, no al porcentaje de tests automatizados etiquetados como negativos.
 
 ### Muestra Representativa de Casos de Prueba
 - **TC-SEC-01 (Negativo / Seguridad):** Inyección de algoritmo `alg=none` en token JWT.
@@ -448,6 +454,6 @@ Los resultados detallados de las secciones anteriores son **mediciones del 12/11
 
 Al 28/11/2026, el run [46165701834](https://github.com/Sebalin2003/EventHub/actions/runs/46165701834) sobre `65e0dd8` finalizó con **6/6 jobs exitosos** en 12 min 05 s. La API pasó 318/318 tests con 91,55 % de líneas y 81,59 % de ramas, y el frontend 8/8. Las corridas fallidas previas del mismo día (`46105294262`, `46156117286` y `46159895506`) se corrigieron en `ea0bf8e`, `33a3dff` y `65e0dd8`.
 
-La matriz traza 43 criterios y clasifica 21 como negativos (48,8 %). La evidencia de concurrencia cubre cinco solicitudes simultáneas para dos HOLDs en una instancia; no acredita comportamiento multi-instancia. El outbox persiste junto con operaciones compatibles y reintenta pendientes, pero `TopicPublisherService` no usa publisher confirms: `SENT` no prueba ACK de RabbitMQ ni cero pérdida. El asistente de IA es determinístico y no invoca un LLM.
+La matriz traza 45 criterios y clasifica 22 como negativos (48,9 %). La evidencia de concurrencia cubre cinco solicitudes simultáneas para dos HOLDs en una instancia; no acredita comportamiento multi-instancia. El outbox persiste junto con operaciones compatibles y reintenta pendientes, pero `TopicPublisherService` no usa publisher confirms: `SENT` no prueba ACK de RabbitMQ ni cero pérdida. El asistente de IA es determinístico y no invoca un LLM.
 
 Quedan pendientes, fuera del repositorio: Quality Gate de Sonar (sin token), verificación de Teams y Jira, prueba del manual y exploratoria del docente, demo y defensa, y el número de grupo y el nombre oficial del QA en el PDF. EVH-108 permanece abierto en el registro técnico local; Jira no se consultó.

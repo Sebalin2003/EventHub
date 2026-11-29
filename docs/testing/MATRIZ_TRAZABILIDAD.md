@@ -1,8 +1,8 @@
 # Especificación y matriz de trazabilidad
 
-Los 43 criterios Gherkin de [Clase15_GrupoEventHub_Testing.md](./Clase15_GrupoEventHub_Testing.md), sección 2.2, son la especificación de aceptación. Esta matriz enlaza cada criterio con un caso automatizado y el defecto asociado, si corresponde.
+Los 45 criterios Gherkin de [Clase15_GrupoEventHub_Testing.md](./Clase15_GrupoEventHub_Testing.md), sección 2.2, son la especificación de aceptación. Esta matriz enlaza cada criterio con un caso automatizado y el defecto asociado, si corresponde.
 
-**Clasificación:** 21 de 43 criterios (48,8 %) son negativos. Se cuentan como negativos los criterios que esperan rechazo, error de autorización/validación, conflicto, bloqueo de seguridad o recuperación ante falla externa. Los casos de borde, alternativos y no funcionales no se suman como negativos solo por ser casos especiales.
+**Clasificación:** 22 de 45 criterios (48,9 %) son negativos. Se cuentan como negativos los criterios que esperan rechazo, error de autorización/validación, conflicto, bloqueo de seguridad o recuperación ante falla externa. Los casos de borde, alternativos y no funcionales no se suman como negativos solo por ser casos especiales.
 
 **Vigencia de resultados:** los estados técnicos de la matriz están respaldados por el run [46165701834](https://github.com/Sebalin2003/EventHub/actions/runs/46165701834) (28/11/2026, commit `65e0dd8`), que terminó con 6/6 jobs en verde: suites de API con cobertura y E2E, Newman, Playwright 18/18, k6, mutación y ZAP. La medición de cobertura sobre ese commit dio 318/318 tests API con 91,55 % de líneas y 81,59 % de ramas. Los casos que dependen del docente (prueba del manual y exploratoria) y los estados de Jira no se verifican desde el repositorio.
 
@@ -43,6 +43,8 @@ Los 43 criterios Gherkin de [Clase15_GrupoEventHub_Testing.md](./Clase15_GrupoEv
 | HU-09-C3 | TC-HU09-C3 | Negativo | Playwright `critical-flows.spec.ts` A5 | Pasa (evidencia previa) | EVH-107 |
 | HU-09-C4 | TC-HU09-C4 | Negativo | `identity.service.spec.ts` (401) | Pasa (evidencia previa) | — |
 | HU-09-C5 | TC-HU09-C5 | Negativo | `security-resilience.spec.ts` (BFLA → 403) | Pasa (evidencia previa) | — |
+| HU-09-C6 | TC-HU09-C6 | Positivo | Playwright `critical-flows.spec.ts` A7 + `apps/web/src/api/auth.test.ts` | Pasa (verificado en local el 29/11/2026; pendiente del próximo run de CI) | — |
+| HU-09-C7 | TC-HU09-C7 | Negativo | Playwright `critical-flows.spec.ts` A8 + `apps/web/src/api/auth.test.ts` | Pasa (verificado en local el 29/11/2026; pendiente del próximo run de CI) | — |
 | HU-10-C1 | TC-HU10-C1 | Positivo | Playwright `critical-flows.spec.ts` A4 | Pasa (evidencia previa) | — |
 | HU-10-C2 | TC-HU10-C2 | Alternativo | `events.service.spec.ts` (publicación y notificación) | Pasa (evidencia previa) | — |
 | HU-10-C3 | TC-HU10-C3 | Negativo | `events.service.spec.ts` (evento de otro organizador → 403) | Pasa (evidencia previa) | — |
