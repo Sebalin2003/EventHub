@@ -8,6 +8,8 @@ COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
 RUN pnpm install --frozen-lockfile --filter @evenhub/web
 COPY apps/web apps/web
+ARG VITE_API_URL
+ENV VITE_API_URL=$VITE_API_URL
 RUN pnpm --filter @evenhub/web build
 
 # nginx sin privilegios: sirve el build, agrega las cabeceras de seguridad
