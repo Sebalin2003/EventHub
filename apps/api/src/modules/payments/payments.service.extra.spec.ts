@@ -522,4 +522,105 @@ describe('PaymentsService - integración con la pasarela SOAP (Eje C)', () => {
     expect(result.success).toBe(true);
     expect(result.code).toBe('APPROVED');
   });
+
+  describe('Mercado Pago Checkout Pro', () => {
+    const originalToken = process.env.MP_ACCESS_TOKEN;
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      if (originalToken === undefined) delete process.env.MP_ACCESS_TOKEN;
+      else process.env.MP_ACCESS_TOKEN = originalToken;
+    });
+
+    it('rechaza si MP_ACCESS_TOKEN no está configurado', async () => {
+      delete process.env.MP_ACCESS_TOKEN;
+
+      await expect(
+        service.createMercadoPagoPreference({
+          orderId: 'ord-mp-1',
+          title: 'EventHub Test',
+          amount: 1000,
+          backUrlBase: 'http://localhost:5173',
+        }),
+      ).rejects.toThrow('MP_ACCESS_TOKEN');
+
+      await expect(service.verifyMercadoPagoPayment('123')).rejects.toThrow('MP_ACCESS_TOKEN');
+    });
+
+    it('crea la preferencia de Checkout Pro y devuelve initPoint/sandboxInitPoint', async () => {
+      process.env.MP_ACCESS_TOKEN = 'test-mp-token';
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 201,
+        json: async () => ({
+          id: 'pref-123',
+          init_point: 'https://www.mercadopago.com.ar/checkout/v1/redirect?pref_id=pref-123',
+          sandbox_init_point: 'https://sandbox.mercadopago.com.ar/checkout/v1/redirect?pref_id=pref-123',
+        }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await service.createMercadoPagoPreference({
+        orderId: 'ord-mp-1',
+        title: 'Entrada General',
+        amount: 2500,
+        payerEmail: 'buyer@eventhub.com.ar',
+        backUrlBase: 'https://eventhub.up.railway.app/',
+      });
+
+      expect(res.preferenceId).toBe('pref-123');
+      expect(res.sandboxInitPoint).toContain('pref-123');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('lanza ServiceUnavailableException si Mercado Pago falla al crear preferencia o verificar pago', async () => {
+      process.env.MP_ACCESS_TOKEN = 'test-mp-token';
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: false,
+          status: 500,
+          json: async () => ({ message: 'MP error' }),
+        }),
+      );
+
+      await expect(
+        service.createMercadoPagoPreference({
+          orderId: 'ord-mp-1',
+          title: 'Entrada',
+          amount: 100,
+          backUrlBase: 'http://localhost:5173',
+        }),
+      ).rejects.toThrow('MP error');
+
+      await expect(service.verifyMercadoPagoPayment('999')).rejects.toThrow('MP error');
+    });
+
+    it('verifica un pago aprobado en Mercado Pago', async () => {
+      process.env.MP_ACCESS_TOKEN = 'test-mp-token';
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 987654,
+            status: 'approved',
+            status_detail: 'accredited',
+            external_reference: 'ord-mp-1',
+            transaction_amount: 2500,
+          }),
+        }),
+      );
+
+      const paymentInfo = await service.verifyMercadoPagoPayment('987654');
+      expect(paymentInfo).toEqual({
+        id: '987654',
+        status: 'approved',
+        statusDetail: 'accredited',
+        externalReference: 'ord-mp-1',
+        amount: 2500,
+      });
+    });
+  });
 });
