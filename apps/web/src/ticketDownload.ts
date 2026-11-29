@@ -1,3 +1,4 @@
+import { ticketDisplayCode } from './types'
 import type { Ticket } from './types'
 
 function hash(value: string) {
@@ -66,7 +67,7 @@ export function downloadTicketPng(ticket: Ticket) {
   context.fillStyle = '#1B2A4A'
   context.font = '600 18px monospace'
   context.textAlign = 'center'
-  context.fillText(ticket.id, 990, 480)
+  context.fillText(ticketDisplayCode(ticket), 990, 480)
   context.textAlign = 'left'
   context.strokeStyle = '#D8D5CE'
   context.beginPath()
@@ -78,7 +79,7 @@ export function downloadTicketPng(ticket: Ticket) {
   context.fillText('Presenta este código en el acceso. No contiene datos de pago.', 64, 590)
 
   const link = document.createElement('a')
-  link.download = `EventHub-${ticket.id}.png`
+  link.download = `EventHub-${ticketDisplayCode(ticket)}.png`
   link.href = canvas.toDataURL('image/png')
   link.click()
 }

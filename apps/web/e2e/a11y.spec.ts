@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
-import { gotoHome, loginWithCredentials, loginWithDemo, openEventFromExplore, openLogin } from './helpers'
+import { gotoHome, loginWithCredentials, loginWithDemo, openEventFromExplore, openLogin, openRegister } from './helpers'
 
 const WCAG_2_2_AA = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']
 
@@ -50,6 +50,16 @@ test.describe('Accesibilidad WCAG 2.2 AA (axe-core)', () => {
     await gotoHome(page)
     await openLogin(page)
     await audit(page, 'login')
+  })
+
+  test('Registro sin violaciones críticas ni serias (vacío y con errores)', async ({ page }) => {
+    await gotoHome(page)
+    await openRegister(page)
+    await audit(page, 'registro')
+
+    await page.getByRole('button', { name: 'Crear cuenta', exact: true }).click()
+    await expect(page.getByText('Este campo es obligatorio.').first()).toBeVisible()
+    await audit(page, 'registro-errores')
   })
 
   test('Checkout sin violaciones críticas ni serias', async ({ page }) => {

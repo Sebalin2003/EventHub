@@ -17,7 +17,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
-import { Repository, type DataSource, type EntityManager } from 'typeorm';
+import { DataSource, Repository, type EntityManager } from 'typeorm';
 import { ClientProxy } from '@nestjs/microservices';
 import { Order, OrderStatus } from './entities/order.entity.js';
 import { OrderItem } from './entities/order-item.entity.js';
@@ -53,7 +53,8 @@ export class OrdersService {
     @Optional() private readonly payments?: PaymentsService,
     @Optional() private readonly tickets?: TicketsService,
     @Optional() private readonly outbox?: OutboxService,
-    @Optional() private readonly dataSource?: DataSource,
+    // Sin @Optional: si la inyección falla, la app no arranca (antes quedaba undefined y se perdían transacciones y bloqueos).
+    private readonly dataSource?: DataSource,
   ) {}
 
   private async runInTransaction<T>(work: (manager?: EntityManager) => Promise<T>): Promise<T> {
@@ -90,7 +91,35 @@ export class OrdersService {
     }
   }
 
+  /**
+   * Idempotency-Key concurrente: los requests con la misma clave del mismo usuario se encolan.
+   * El segundo encuentra la orden ya creada y la devuelve sin tomar otra reserva; antes cada
+   * duplicado tomaba un HOLD propio y podía chocar con el tope de reservas por usuario (409).
+   * La cola vive en memoria, igual que los HOLD: el sistema corre en una sola instancia.
+   */
+  private readonly idempotencyQueue = new Map<string, Promise<unknown>>();
+
   async create(
+    buyerOrUserId: string | Buyer,
+    createOrderDto: CreateOrderDto,
+    idempotencyKey?: string,
+  ): Promise<Order> {
+    if (!idempotencyKey) return this.createOrder(buyerOrUserId, createOrderDto);
+    const userId = typeof buyerOrUserId === 'string' ? buyerOrUserId : buyerOrUserId.sub;
+    const lockKey = `${userId}:${idempotencyKey}`;
+    const previous = this.idempotencyQueue.get(lockKey) ?? Promise.resolve();
+    const current = previous
+      .catch(() => undefined)
+      .then(() => this.createOrder(buyerOrUserId, createOrderDto, idempotencyKey));
+    this.idempotencyQueue.set(lockKey, current);
+    try {
+      return await current;
+    } finally {
+      if (this.idempotencyQueue.get(lockKey) === current) this.idempotencyQueue.delete(lockKey);
+    }
+  }
+
+  private async createOrder(
     buyerOrUserId: string | Buyer,
     createOrderDto: CreateOrderDto,
     idempotencyKey?: string,

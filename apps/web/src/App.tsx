@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { seedUsers } from './data/seed'
 import { useDemoStore } from './demoStore'
 import LoginPage from './components/LoginPage'
+import RegisterPage from './components/RegisterPage'
 import PublicPortal from './components/public/PublicPortal'
 import OrganizerPortal from './components/organizer/OrganizerPortal'
 import StaffPortal from './components/staff/StaffPortal'
@@ -21,6 +22,7 @@ function loadAuthenticatedUser(): UserProfile | null {
 function EvenHubApp() {
   const { state, dispatch } = useDemoStore()
   const [showLogin, setShowLogin] = useState(false)
+  const [authView, setAuthView] = useState<'login' | 'register'>('login')
   const [confirmingLogout, setConfirmingLogout] = useState(false)
   const [authenticatedUser, setAuthenticatedUser] = useState<UserProfile | null>(loadAuthenticatedUser)
   const [hydrating, setHydrating] = useState(true)
@@ -35,10 +37,16 @@ function EvenHubApp() {
   if (hydrating) return <SkeletonPage rows={4} />
 
   if (showLogin && !currentUser) {
+    const startSession = (user: UserProfile) => { localStorage.setItem('eventhub-user', JSON.stringify(user)); setAuthenticatedUser(user); dispatch({ type: 'LOGIN', userId: user.id }); setShowLogin(false); setAuthView('login') }
+    const leaveAuth = () => { setShowLogin(false); setAuthView('login') }
+    if (authView === 'register') {
+      return <RegisterPage onRegistered={startSession} onLogin={() => setAuthView('login')} onGuest={leaveAuth} />
+    }
     return <LoginPage
-      onLogin={user => { localStorage.setItem('eventhub-user', JSON.stringify(user)); setAuthenticatedUser(user); dispatch({ type: 'LOGIN', userId: user.id }); setShowLogin(false) }}
-      onGuest={() => setShowLogin(false)}
+      onLogin={startSession}
+      onGuest={leaveAuth}
       onReset={() => dispatch({ type: 'RESET' })}
+      onRegister={() => setAuthView('register')}
     />
   }
 

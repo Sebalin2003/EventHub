@@ -33,6 +33,9 @@ for (const viewport of VIEWPORTS) {
     await page.locator('.brand').click()
     await openLogin(page)
     await expectNoHorizontalOverflow(page, `login @ ${viewport.width}`)
+    await page.getByRole('button', { name: 'Crear cuenta', exact: true }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Crear cuenta' })).toBeVisible()
+    await expectNoHorizontalOverflow(page, `registro @ ${viewport.width}`)
     await page.getByRole('button', { name: 'Explorar sin cuenta →' }).click()
 
     // Portal del organizador: sidebar + contenido deben reacomodarse sin desborde.

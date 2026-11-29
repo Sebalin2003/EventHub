@@ -20,6 +20,8 @@ import {
  * y verifica los criterios OWASP ASVS / API Security Top 10 de la catedra.
  */
 process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'integration-test-secret-eventhub';
+// Límite de registros bajo para probar el 429 sin crear 100 cuentas (el valor por defecto es 100).
+process.env.REGISTER_RATE_LIMIT = process.env.REGISTER_RATE_LIMIT ?? '20';
 process.env.DB_HOST = process.env.DB_HOST ?? 'localhost';
 process.env.DB_PORT = process.env.DB_PORT ?? '5432';
 process.env.DB_USERNAME = process.env.DB_USERNAME ?? 'user';
@@ -529,6 +531,51 @@ describe.sequential('Eje D - Seguridad HTTP sobre la API real', () => {
 
       expect(statuses.filter(status => status === 201)).toHaveLength(1);
       expect(statuses.filter(status => status === 409)).toHaveLength(5);
+    });
+  });
+
+  describe('Mini auditoría - límites de abuso y errores del parser', () => {
+    it('limita los registros por IP y responde 429 con Retry-After', async () => {
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const statuses: number[] = [];
+      let limited: request.Response | undefined;
+      for (let i = 0; i < 25 && !limited; i++) {
+        const response = await request(API())
+          .post('/auth/register')
+          .send({ email: `limite.${stamp}.${i}@test.eventhub.com.ar`, password: 'clave-segura-1', firstName: 'Límite', lastName: 'Registro' });
+        statuses.push(response.status);
+        if (response.status === 429) limited = response;
+      }
+
+      expect(limited, `estados: ${statuses.join(',')}`).toBeDefined();
+      expectProblemDetails(limited!, 429);
+      expect(Number(limited!.headers['retry-after'])).toBeGreaterThan(0);
+      expect(statuses.filter(status => status === 201).length).toBeLessThanOrEqual(20);
+    });
+
+    it('el 429 del login informa Retry-After', async () => {
+      const email = `bloqueo.${Date.now()}@test.eventhub.com.ar`;
+      let last: request.Response | undefined;
+      for (let i = 0; i < 6; i++) {
+        last = await request(API()).post('/auth/login').send({ email, password: 'incorrecta' });
+      }
+      expectProblemDetails(last!, 429);
+      expect(Number(last!.headers['retry-after'])).toBeGreaterThan(0);
+    });
+
+    it('rechaza con 400 un prompt de IA que supera el largo máximo', async () => {
+      const response = await request(API()).post('/ai/advisor').send({ prompt: 'a'.repeat(2001) });
+      expectProblemDetails(response, 400);
+    });
+
+    it('responde 413 Problem Details a un cuerpo de más de 100 KB (antes 500)', async () => {
+      const response = await request(API())
+        .post('/ai/advisor')
+        .set('Content-Type', 'application/json')
+        .send(JSON.stringify({ prompt: 'a'.repeat(200_000) }));
+
+      expectProblemDetails(response, 413);
+      expect(response.body.detail).toBe('Request body too large');
     });
   });
 });

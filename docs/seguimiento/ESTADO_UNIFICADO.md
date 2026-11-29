@@ -7,7 +7,7 @@ Este documento junta en un solo lugar la información que hoy está repartida en
 
 Todo lo que dice "verificado" se probó levantando la API con PostgreSQL 16 y RabbitMQ 3: los endpoints con `curl` y el frontend con un navegador automatizado (Playwright).
 
-> Los documentos anteriores siguen en el repo. Donde contradicen a este, vale este (detalle en la [sección 9](#9-qué-quedó-desactualizado-en-los-documentos-anteriores)).
+> **Documento histórico (19/10/2026).** Describe el estado de esa fecha y ya no prevalece sobre los demás. Desde entonces la web se conectó a la API (checkout, pago, «Mis entradas», «Mis compras» y check-in), se agregaron reembolsos por API, transacciones y mocks SOAP/REST en Docker. El estado vigente está en [Clase15_GrupoEventHub_Testing.md](../testing/Clase15_GrupoEventHub_Testing.md), [REGISTRO_DEFECTOS.md](../testing/REGISTRO_DEFECTOS.md) y [ARCHITECTURE.md](../arquitectura/ARCHITECTURE.md). Las afirmaciones de este documento que dejaron de ser ciertas están marcadas como **Actualización 29/11**.
 
 ---
 
@@ -48,7 +48,7 @@ Todo lo que dice "verificado" se probó levantando la API con PostgreSQL 16 y Ra
 
 **Sigue pendiente** (detalle en la [sección 11](#11-pendientes)):
 
-- El checkout, los tickets, el check-in y los reembolsos **de la interfaz web** siguen usando `localStorage`; la API ya los soporta.
+- ~~El checkout, los tickets, el check-in y los reembolsos **de la interfaz web** siguen usando `localStorage`; la API ya los soporta.~~ **Actualización 29/11:** el checkout, el pago, «Mis entradas», «Mis compras» y el check-in de staff y organizador usan la API. Los reembolsos los procesa la organización por API; la web no ofrece reembolso local para compras reales.
 - SOAP sigue siendo un mock, porque no hay un servicio legado real.
 - Los HOLD viven en memoria.
 
@@ -208,9 +208,11 @@ Todas las rutas aceptan, en `:eventId`, tanto el UUID como el `legacyId` del see
 | Eventos del organizador (incluye borradores) | `GET /api/organizer/events` |
 | Crear, editar, publicar y cancelar eventos | API, esperando la respuesta. Si falla, muestra un toast de error. Sin token, solo local. |
 | Favoritos | API si hay token. |
-| HOLD, checkout, pago, órdenes, tickets, reembolsos, check-in, auditoría | **Todavía `localStorage`** (`demoStore.ts`). La API ya tiene estos endpoints: ver [pendientes](#11-pendientes). |
+| HOLD, checkout, pago, órdenes, tickets y check-in | **Actualización 29/11:** API (`POST /orders`, `POST /orders/:id/pay`, `GET /orders`, `GET /tickets/me`, `POST /check-in/:code/scan`). |
+| Reembolsos | **Actualización 29/11:** solo administración u organización, por API (`PATCH /orders/:id/refund`). La web no los simula para compras reales. |
+| Auditoría del portal de administración | Sigue siendo local (`demoStore.ts`). |
 
-> Si en un navegador quedaron eventos "fantasma" de pruebas anteriores (creados cuando la API fallaba en silencio), usá **Restablecer demo** en la pantalla de login.
+> **Restablecer demo** solo reinicia el estado local del navegador; no borra compras, órdenes ni entradas del backend. Para empezar con datos limpios: `docker compose down -v` y volver a levantar.
 
 ---
 
@@ -380,8 +382,8 @@ Están ordenados por impacto.
    - `GET /orders` y `GET /tickets/me` en "Mis compras" y "Mis entradas";
    - `POST /check-in/:code/scan` en `StaffPortal` y `OrgCheckIn`.
 
-   Hoy esas pantallas usan `demoStore.ts`.
-2. **Reembolsos por API:** no existen todavía en el backend (solo en la demo local). Al cancelar un evento, el backend no anula las órdenes pagadas.
+   Hoy esas pantallas usan `demoStore.ts`. **Actualización 29/11: resuelto.**
+2. **Reembolsos por API:** no existen todavía en el backend (solo en la demo local). **Actualización 29/11: existen en `PATCH /orders/:id/refund` (admin u organizador); cancelan las entradas y devuelven el cupo.** Al cancelar un evento, el backend no anula las órdenes pagadas.
 3. **SOAP real:** reemplazar el mock cuando haya un WSDL de pagos (`PAYMENTS_WSDL_URL`).
 4. **Persistir los HOLD** (por ejemplo en PostgreSQL o Redis) para que sobrevivan a reinicios y funcionen con varias instancias.
 5. **Migraciones TypeORM** en lugar de `synchronize` (I3), y unificar en pnpm (I2).

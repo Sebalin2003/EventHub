@@ -1,16 +1,22 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { IsBoolean, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
+
+// Largos máximos: una entrada enorme se rechaza con 400 en lugar de procesarse (antes 200 KB daban 500).
+export const AI_PROMPT_MAX_LENGTH = 2000;
 
 export class AiAdvisorRequest {
   @IsString()
+  @MaxLength(AI_PROMPT_MAX_LENGTH)
   prompt: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   userId?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   categoryPreference?: string;
 
   @IsOptional()

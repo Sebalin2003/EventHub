@@ -96,8 +96,8 @@ El job Playwright del run `46165701834` pasó 18/18 sin reintentos.
 ### Cumplimientos observados
 
 - **11 HU** en el alcance (HU-01 a HU-11), priorizadas con **MOSCOW**.
-- **43 criterios Gherkin** medibles: camino feliz, alternativo y error; las HU de integración suman falla del sistema externo.
-- La matriz registra 43 criterios y los casos asociados; sus estados técnicos están respaldados por el run `46165701834`.
+- **45 criterios Gherkin** medibles (43 + 2 del registro de cuentas agregados el 29/11): camino feliz, alternativo y error; las HU de integración suman falla del sistema externo.
+- La matriz registra 45 criterios y los casos asociados; los estados técnicos de 43 están respaldados por el run `46165701834` y los 2 de registro están verificado en local el 29/11/2026; pendiente del próximo run de CI.
 - **6 escenarios críticos E2E** automatizados con Playwright y ejecutados contra el stack Docker real: login con JWT, catálogo/filtros, compra completa, alta y publicación de evento, rechazo de credenciales inválidas y check-in con doble uso.
 - **Responsive verificado** a 360, 768 y 1280 px en inicio, explorar, detalle, login, dashboard y eventos del organizador, sin scroll horizontal.
 - **Accesibilidad WCAG 2.2 AA**: axe-core sin violaciones `critical` ni `serious` en 9 pantallas; Lighthouse 13.6.0 Accessibility **100/100** en desktop y mobile. Evidencia en `docs/evidencias/lighthouse-home-*.json`.

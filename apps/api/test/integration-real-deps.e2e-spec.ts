@@ -8,6 +8,8 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { ProblemDetailsFilter } from '../src/common/filters/problem-details.filter.js';
 import { OutboxService } from '../src/common/broker/outbox.service.js';
+import { OrdersService } from '../src/modules/orders/orders.service.js';
+import { EventsService } from '../src/modules/events/events.service.js';
 import {
   NOTIFICATIONS_DLQ,
   NOTIFICATIONS_DLX,
@@ -447,4 +449,90 @@ describe.sequential('Eje B - Integracion con PostgreSQL y RabbitMQ reales', () =
     expect(response.body.paths['/orders']).toBeDefined();
     expect(response.body.components.schemas.ProblemDetails).toBeDefined();
   });
+
+  it('devuelve la misma orden a requests simultáneos con la misma Idempotency-Key', async () => {
+    const token = await login('lucia@email.com.ar');
+    const key = `idem-concurrente-${Date.now()}`;
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        request(API())
+          .post('/orders')
+          .set('Authorization', `Bearer ${token}`)
+          .set('Idempotency-Key', key)
+          .send({ items: [{ eventId: 'e20', ticketType: 'tt20a', quantity: 1 }] }),
+      ),
+    );
+
+    expect(responses.map(response => response.status)).toEqual([201, 201, 201, 201, 201]);
+    expect(new Set(responses.map(response => response.body.id)).size).toBe(1);
+    const [{ count }] = await dataSource.query(
+      'SELECT COUNT(*)::int AS count FROM orders WHERE "idempotencyKey" = $1',
+      [key],
+    );
+    expect(count).toBe(1);
+  });
+
+  it('inyecta DataSource en los servicios del flujo de compra (transacciones y bloqueos reales)', () => {
+    // Regresión: con `import { type DataSource }` Nest no podía resolver el parámetro,
+    // quedaba undefined y el pago corría sin transacción ni bloqueo de fila.
+    expect((app.get(OrdersService) as any).dataSource).toBeInstanceOf(DataSource);
+    expect((app.get(EventsService) as any).dataSource).toBeInstanceOf(DataSource);
+  });
+
+  it('nunca vende más entradas que el cupo del tipo ante compras simultáneas', async () => {
+    const organizerToken = await login('eventos@eventhub.com.ar');
+    const buyers = await Promise.all([
+      login('maria@eventhub.com.ar'),
+      login('javier@eventhub.com.ar'),
+      login('marcos@email.com.ar'),
+    ]);
+    const buy = async (token: string, eventId: string, ticketType: string) => {
+      const order = await request(API())
+        .post('/orders')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ items: [{ eventId, ticketType, quantity: 1 }] });
+      if (order.status !== 201) return order.status;
+      const paid = await request(API())
+        .post(`/orders/${order.body.id}/pay`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ card: '4111 1111 1111 1111' });
+      return paid.status;
+    };
+
+    // Varias rondas: la condición de carrera no aparece en todas las ejecuciones.
+    for (let round = 0; round < 5; round++) {
+      const created = await request(API())
+        .post('/organizer/events')
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .send({
+          title: `Cupo dos ${Date.now()}-${round}`,
+          description: 'Regresión de sobreventa por tipo de entrada',
+          modality: 'online',
+          date: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          capacity: 10,
+          ticketTypes: [{ name: 'General', price: 100, totalQuantity: 2 }],
+        })
+        .expect(201);
+      await request(API())
+        .post(`/organizer/events/${created.body.id}/publish`)
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .expect(201);
+      const ticketTypeId = created.body.ticketTypes[0].id;
+
+      const concurrent = await Promise.all([
+        buy(buyers[0], created.body.id, ticketTypeId),
+        buy(buyers[1], created.body.id, ticketTypeId),
+      ]);
+      expect(concurrent).toEqual([201, 201]);
+      expect(await buy(buyers[2], created.body.id, ticketTypeId)).toBe(409);
+
+      const [{ count }] = await dataSource.query(
+        'SELECT COUNT(*)::int AS count FROM tickets WHERE "eventId" = $1',
+        [created.body.id],
+      );
+      expect(count).toBe(2);
+      const event = await request(API()).get(`/events/${created.body.id}`).expect(200);
+      expect(event.body.ticketTypes[0].sold).toBe(2);
+    }
+  }, 60000);
 });

@@ -9,6 +9,7 @@ import { UserDao } from './user.dao.js';
 import { HASH_STRATEGY } from './strategies/hash.strategy.js';
 import { ScryptHashStrategy } from './strategies/scrypt-hash.strategy.js';
 import { RateLimiterGuard } from '../../common/guards/rate-limiter.guard.js';
+import { RegisterRateLimitGuard } from '../../common/guards/ip-rate-limit.guard.js';
 import { resolveJwtSecret } from '../../common/config/jwt-secret.js';
 
 @Module({
@@ -30,6 +31,7 @@ import { resolveJwtSecret } from '../../common/config/jwt-secret.js';
     IdentityService,
     UserDao,
     RateLimiterGuard,
+    RegisterRateLimitGuard,
     {
       provide: HASH_STRATEGY,
       useClass: ScryptHashStrategy,

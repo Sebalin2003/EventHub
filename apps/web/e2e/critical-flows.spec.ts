@@ -8,6 +8,8 @@ import {
   openEventFromExplore,
   openExplore,
   openLogin,
+  openRegister,
+  uniqueEmail,
 } from './helpers'
 
 /**
@@ -79,7 +81,20 @@ test.describe('Eje A - escenarios críticos E2E', () => {
 
     await page.getByRole('button', { name: 'Ver mis entradas' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Mis entradas' })).toBeVisible()
-    await expect(page.locator('.ticket-row').filter({ hasText: 'E-commerce para Emprendimientos' }).first()).toBeVisible()
+    const row = page.locator('.ticket-row').filter({ hasText: 'E-commerce para Emprendimientos' }).first()
+    await expect(row).toBeVisible()
+
+    // El código visible es el mismo que valida el staff en la puerta (no el UUID interno).
+    await row.locator('.ticket-row__summary').click()
+    await expect(row.locator('.ticket-qr small')).toHaveText(/^EVT-[0-9A-F]{16}$/)
+
+    // «Mis compras» refleja la orden real y no ofrece un reembolso local que no existiría en el backend.
+    await mainNav(page).getByRole('button', { name: 'Mis compras', exact: true }).click()
+    const purchase = page.locator('.purchase').filter({ hasText: 'E-commerce para Emprendimientos' }).filter({ hasText: 'CONFIRMADO' }).first()
+    if (!(await purchase.locator('.purchase__detail').isVisible())) await purchase.locator('.purchase__summary').click()
+    await expect(purchase.getByRole('button', { name: 'Ver 2 entradas' })).toBeVisible()
+    await expect(purchase.getByRole('button', { name: 'Solicitar cancelación' })).toHaveCount(0)
+    await expect(purchase.getByText(/contactá al organizador del evento/)).toBeVisible()
   })
 
   test('A4. El organizador crea y publica un evento desde el asistente de 5 pasos', async ({ page }) => {
@@ -180,5 +195,89 @@ test.describe('Eje A - escenarios críticos E2E', () => {
 
     await buyerContext.close()
     await staffContext.close()
+  })
+
+  test('A9. Un pago rechazado muestra el motivo y permite reintentar con otra tarjeta', async ({ page }) => {
+    await gotoHome(page)
+    await loginWithCredentials(page, 'javier@eventhub.com.ar')
+    await openEventFromExplore(page, 'E-commerce', 'E-commerce para Emprendimientos')
+    await page.getByRole('button', { name: 'Elegir entradas' }).click()
+    await page.locator('.ticket-choice label').first().click()
+    await page.getByRole('button', { name: 'Reservar y continuar' }).click()
+
+    const fillCard = async (number: string) => {
+      await page.getByPlaceholder('4242 4242 4242 4242').fill(number)
+      await page.getByPlaceholder('NOMBRE APELLIDO').fill('JAVIER ROMERO')
+      await page.getByPlaceholder('MM/AA').fill('12/30')
+      await page.getByPlaceholder('123').fill('123')
+      await page.getByRole('button', { name: /Confirmar compra/ }).click()
+    }
+
+    // Tarjeta de prueba que el mock SOAP rechaza por fondos insuficientes (pasa Luhn).
+    const rejected = page.waitForResponse(response => /\/api\/orders\/[^/]+\/pay$/.test(new URL(response.url()).pathname))
+    await fillCard('4242424242014001')
+    expect((await rejected).status()).toBe(402)
+    await expect(page.locator('.form-error').filter({ hasText: 'Fondos insuficientes' })).toBeVisible()
+
+    // La orden rechazada se canceló: el checkout vuelve a la reserva y el reintento crea una orden nueva.
+    await expect(page.getByRole('button', { name: 'Reservar y continuar' })).toBeVisible()
+    await page.getByRole('button', { name: 'Reservar y continuar' }).click()
+    await expect(page.getByRole('heading', { name: 'Medio de pago' })).toBeVisible()
+    await fillCard('4242424242424242')
+    await expect(page.getByRole('heading', { level: 1, name: 'Compra confirmada' })).toBeVisible()
+  })
+
+  test('A7. Un visitante crea su cuenta y queda con sesión iniciada', async ({ page }) => {
+    const email = uniqueEmail('alta')
+    await gotoHome(page)
+    await openRegister(page)
+
+    await page.getByLabel('Nombre', { exact: true }).fill('Valentina')
+    await page.getByLabel('Apellido', { exact: true }).fill('Suárez')
+    await page.getByLabel('Email', { exact: true }).fill(email)
+    await page.getByLabel('Contraseña', { exact: true }).fill('clave-segura-1')
+    await page.getByLabel('Repetir contraseña', { exact: true }).fill('clave-segura-1')
+
+    const registered = page.waitForResponse(response => response.url().includes('/api/auth/register') && response.request().method() === 'POST')
+    const loggedIn = page.waitForResponse(response => response.url().includes('/api/auth/login') && response.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Crear cuenta', exact: true }).click()
+
+    // La cuenta se crea en la API real y la sesión usa un JWT real.
+    expect((await registered).status(), 'el alta debe persistir en la API real').toBe(201)
+    expect((await loggedIn).status()).toBe(200)
+    await expect(page.getByText('Cuenta creada. ¡Te damos la bienvenida, Valentina!')).toBeVisible()
+    await expect(mainNav(page).getByRole('button', { name: 'Mis entradas', exact: true })).toBeVisible()
+    await expect(page.getByText('Valentina', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('eventhub-access-token'))).toBeTruthy()
+  })
+
+  test('A8. El registro valida el formulario y rechaza un email ya registrado', async ({ page }) => {
+    await gotoHome(page)
+    await openRegister(page)
+    let registerCalls = 0
+    page.on('request', request => { if (request.url().includes('/api/auth/register')) registerCalls++ })
+
+    // Validación en el cliente: campos vacíos y contraseñas distintas no llegan a la API.
+    await page.getByRole('button', { name: 'Crear cuenta', exact: true }).click()
+    await expect(page.getByText('Este campo es obligatorio.').first()).toBeVisible()
+    await expect(page.getByLabel('Nombre', { exact: true })).toHaveAttribute('aria-invalid', 'true')
+
+    await page.getByLabel('Nombre', { exact: true }).fill('María')
+    await page.getByLabel('Apellido', { exact: true }).fill('González')
+    await page.getByLabel('Email', { exact: true }).fill('maria@eventhub.com.ar')
+    await page.getByLabel('Contraseña', { exact: true }).fill('clave-segura-1')
+    await page.getByLabel('Repetir contraseña', { exact: true }).fill('otra-clave-123')
+    await page.getByRole('button', { name: 'Crear cuenta', exact: true }).click()
+    await expect(page.getByText('Las contraseñas no coinciden.')).toBeVisible()
+    expect(registerCalls).toBe(0)
+
+    // Email ya registrado: la API responde 409 y no se otorga sesión.
+    await page.getByLabel('Repetir contraseña', { exact: true }).fill('clave-segura-1')
+    const conflict = page.waitForResponse(response => response.url().includes('/api/auth/register'))
+    await page.getByRole('button', { name: 'Crear cuenta', exact: true }).click()
+    expect((await conflict).status()).toBe(409)
+    await expect(page.getByText('Ya existe una cuenta con ese email.')).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Crear cuenta' })).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('eventhub-access-token'))).toBeNull()
   })
 })

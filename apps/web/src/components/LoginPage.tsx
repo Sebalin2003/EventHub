@@ -9,13 +9,14 @@ type Props = {
   onLogin: (user: UserProfile) => void
   onGuest: () => void
   onReset?: () => void
+  onRegister?: () => void
 }
 
 const ROLE_DEMOS: { role: UserRole; userId: string }[] = [
   { role: 'ASISTENTE', userId: 'u1' }, { role: 'ORGANIZADOR', userId: 'u3' }, { role: 'STAFF', userId: 'u5' }, { role: 'ADMIN', userId: 'u6' },
 ]
 
-export default function LoginPage({ onLogin, onGuest, onReset }: Props) {
+export default function LoginPage({ onLogin, onGuest, onReset, onRegister }: Props) {
   const { t } = useI18n()
   const [selected, setSelected] = useState<string | null>(null)
   const [email, setEmail] = useState('')
@@ -136,6 +137,15 @@ export default function LoginPage({ onLogin, onGuest, onReset }: Props) {
                 {t('login')}
               </button>
             </form>
+          )}
+
+          {onRegister && (
+            <p style={{ margin: '1.5rem 0 0', fontSize: '0.875rem', color: 'var(--color-muted-foreground)' }}>
+              {t('noAccount')}{' '}
+              <button type="button" onClick={onRegister} style={{ border: 'none', background: 'none', padding: 0, color: 'var(--color-primary)', fontWeight: 600, textDecoration: 'underline', cursor: 'pointer', fontSize: 'inherit', fontFamily: 'inherit' }}>
+                {t('createAccount')}
+              </button>
+            </p>
           )}
         </div>
       </div>

@@ -34,6 +34,10 @@ async function bootstrap() {
       : {},
   );
   app.disable('x-powered-by');
+  // Detrás de nginx (Docker) o del proxy de la nube, la IP real del cliente llega en X-Forwarded-For.
+  // Solo se confía en proxies de red local/privada; sin esto, todos los usuarios compartirían la IP
+  // del proxy y los límites por IP (login, registro, IA) serían globales.
+  app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 
   // Security: CORS configured with explicit parameters, no wildcard with credentials
   app.enableCors(corsOptions);

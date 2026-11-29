@@ -77,6 +77,20 @@
 - **Verificación:** el estado y la duración de cada job se tomaron de la API pública de GitHub Actions. La cobertura (318/318 tests; 91,55 % líneas, 81,59 % ramas) se midió localmente. Las cifras de Newman (104/192), k6 (p95 263,79 ms) y Playwright (18/18) las aportó el integrante que corrigió el CI, a partir de los artifacts del run. La herramienta no generó tests nuevos.
 - **Límite:** las afirmaciones del informe fueron revisadas por la integrante que abrió el PR antes del merge.
 
+### 1.6.2 Página de registro, auditoría G1–G9 y correcciones (29/11/2026)
+
+- **Herramienta:** Claude Code (Anthropic) en VS Code, modelo Claude Opus 5.5. La auditoría integral del 26/11 se hizo con la misma herramienta, alternando los modelos Claude Opus 5.5 y Claude Fable 5.2.
+- **Uso:** página de registro de cuentas en la web; auditoría de las condiciones G1–G9 sobre `main` con pruebas en vivo (clon limpio, Docker, navegador, seguridad y concurrencia); corrección de los defectos encontrados (EVH-110, EVH-117 y EVH-121 a EVH-125); actualización del manual, del registro de defectos y de la matriz.
+- **Prompt representativo:** «Podrías corregir todos los errores que encontraste, como el del DataSource».
+- **Qué se aceptó:** la causa de la sobreventa (EVH-110: `DataSource` importado como solo tipo, sin transacción ni bloqueo en producción) se aceptó después de verla en la metadata compilada del contenedor y de reproducirla en 3 de 5 rondas. La corrección se aceptó porque los tests nuevos fallan sin ella y pasan con ella.
+- **Qué se corrigió o descartó (errores de la IA detectados):**
+  1. Un test generado para el secreto JWT pasaba en local y falló en el CI, porque dependía de la variable `JWT_SECRET` del entorno. Se detectó en el run de GitHub Actions y se reescribió para aislarlo del entorno.
+  2. El límite de registros propuesto (20 cada 10 minutos por IP) rompía la prueba de carga k6, que registra 50 usuarios desde una IP: dio 50 % de errores al correrla en local. Se subió a 100 y se hizo configurable (`REGISTER_RATE_LIMIT`).
+  3. Durante la auditoría, la IA concluyó primero que el timeout de pago se mostraba como rechazo. El diagnóstico era incorrecto: las tarjetas usadas no pasaban la validación de Luhn. Se descartó al repetir la prueba contra la API con tarjetas válidas.
+  4. Un script de verificación temporal usó un selector ambiguo («favorito») que navegó a otra pantalla; se corrigió antes de sacar conclusiones.
+- **Verificación:** unitarias y E2E de la API (3 corridas seguidas), tests de la web, Playwright completo, Newman y k6 contra el sistema levantado con Docker; las correcciones se reprodujeron en vivo antes y después del cambio.
+- **Límite:** el código y los documentos generados deben ser revisados y commiteados por un integrante, que tiene que poder explicarlos en la defensa.
+
 ### 1.7 Revisión, autoría y firma
 
 - Todo test generado con asistencia de IA fue ejecutado localmente y en CI antes de declararlo.

@@ -164,19 +164,32 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
       onComplete(apiOrderId)
     } catch (caught) {
       const problem = caught instanceof ApiProblemError ? caught : null
-      const payment: PaymentAttempt = { id: `pay-${crypto.randomUUID()}`, orderId: apiOrderId, idempotencyKey: idempotencyKey.current, result: 'declined', createdAt: new Date().toISOString() }
-      dispatch({ type: 'RECORD_PAYMENT_FAILURE', holdId: hold.id, payment, actorLabel: currentUser.name })
-      setHold(null)
-      setStep('payment')
+      // 503/504: la API deja la orden pendiente con su reserva, así que se puede reintentar el pago.
+      // Cualquier otro error (402 rechazo, 409 cambio de estado) cancela la orden: hay que reservar
+      // de nuevo con otra Idempotency-Key; si no, el reintento no llamaba a la API y quedaba trabado.
+      const orderStillPending = problem?.status === 503 || problem?.status === 504
+      if (orderStillPending) {
+        setStep('payment')
+      } else {
+        const payment: PaymentAttempt = { id: `pay-${crypto.randomUUID()}`, orderId: apiOrderId, idempotencyKey: idempotencyKey.current, result: 'declined', createdAt: new Date().toISOString() }
+        dispatch({ type: 'RECORD_PAYMENT_FAILURE', holdId: hold.id, payment, actorLabel: currentUser.name })
+        setHold(null)
+        setApiOrderId('')
+        idempotencyKey.current = crypto.randomUUID()
+        setStep('select')
+      }
+      // El motivo viene de la API (Problem Details, sin XML ni datos internos): fondos insuficientes, tarjeta vencida, etc.
       const message = problem?.status === 402
-        ? 'El pago fue rechazado por el proveedor.'
+        ? `El pago fue rechazado por el proveedor${problem.detail ? `: ${problem.detail}` : '.'}`
         : problem?.status === 409
           ? 'La orden ya fue procesada o cambió su estado.'
           : problem?.status === 504
             ? `Timeout del proveedor. La orden quedó pendiente.${problem.retryAfter ? ` Reintenta después de ${problem.retryAfter} segundos.` : ''}`
             : problem?.detail ?? 'No se pudo procesar el pago.'
-      setError(message)
-      notify(message, 'error')
+      const nextStepHint = orderStillPending ? '' : ' Volvé a reservar para intentar de nuevo.'
+      const fullMessage = `${message}${nextStepHint}`
+      setError(fullMessage)
+      notify(fullMessage, 'error')
     }
   }
 
