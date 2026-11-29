@@ -12,7 +12,7 @@ import {
 import { ClientProxy } from '@nestjs/microservices';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { Repository, type DataSource, type EntityManager } from 'typeorm';
+import { DataSource, Repository, type EntityManager } from 'typeorm';
 import { User, UserRole } from '../identity/entities/user.entity.js';
 import { AdminCreateEventDto, CreateEventDto, TicketTypeDto, UpdateEventDto } from './dto/event.dto.js';
 import { Event, EventStatus, EventTicketType } from './entities/event.entity.js';
@@ -36,7 +36,8 @@ export class EventsService implements OnModuleInit {
     @Optional() @InjectRepository(User) userRepository?: Repository<User>,
     @Optional() @Inject('NOTIFICATIONS_SERVICE') client?: ClientProxy,
     @Optional() private readonly outbox?: OutboxService,
-    @Optional() private readonly dataSource?: DataSource,
+    // Sin @Optional: si la inyección falla, la app no arranca (antes quedaba undefined y se perdían transacciones y bloqueos).
+    private readonly dataSource?: DataSource,
   ) {
     if (userRepository && (userRepository as any).emit && !client) {
       this.client = userRepository as any;

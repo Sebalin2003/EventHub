@@ -149,8 +149,10 @@ describe('Security & Resilience Suite (Ejes C y D: OWASP ASVS, RFC 9457, BOLA, B
         ip: '192.168.1.100',
         body: { email: 'target@eventhub.com' },
       };
+      const headers: Record<string, string> = {};
+      const res: any = { setHeader: (name: string, value: string) => { headers[name] = value; } };
       const contextMock: any = {
-        switchToHttp: () => ({ getRequest: () => req }),
+        switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
       };
 
       // Primeros 5 intentos permitidos
@@ -165,7 +167,20 @@ describe('Security & Resilience Suite (Ejes C y D: OWASP ASVS, RFC 9457, BOLA, B
       } catch (err: any) {
         expect(err.getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
         expect(err.message).toContain('Límite de intentos excedido');
+        // RFC 9110: el 429 informa cuándo reintentar.
+        expect(Number(headers['Retry-After'])).toBeGreaterThan(0);
       }
+    });
+
+    it('un login correcto reinicia el contador y no bloquea al usuario legítimo', () => {
+      const limiter = new RateLimiterGuard();
+      const req: any = { ip: '192.168.1.200', body: { email: 'legitimo@eventhub.com' } };
+      const contextMock: any = { switchToHttp: () => ({ getRequest: () => req, getResponse: () => ({ setHeader: () => undefined }) }) };
+
+      for (let i = 0; i < 4; i++) expect(limiter.canActivate(contextMock)).toBe(true);
+      RateLimiterGuard.registerSuccess(req);
+      for (let i = 0; i < 5; i++) expect(limiter.canActivate(contextMock)).toBe(true);
+      expect(() => limiter.canActivate(contextMock)).toThrow();
     });
   });
 

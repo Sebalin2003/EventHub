@@ -31,6 +31,10 @@ const STATUS_TITLES: Record<number, string> = {
   [HttpStatus.BAD_GATEWAY]: 'Bad Gateway',
   [HttpStatus.SERVICE_UNAVAILABLE]: 'Service Unavailable',
   [HttpStatus.GATEWAY_TIMEOUT]: 'Gateway Timeout',
+  [HttpStatus.PAYMENT_REQUIRED]: 'Payment Required',
+  [HttpStatus.GONE]: 'Gone',
+  [HttpStatus.PAYLOAD_TOO_LARGE]: 'Payload Too Large',
+  [HttpStatus.UNSUPPORTED_MEDIA_TYPE]: 'Unsupported Media Type',
 };
 
 const STATUS_SLUGS: Record<number, string> = {
@@ -46,7 +50,23 @@ const STATUS_SLUGS: Record<number, string> = {
   [HttpStatus.BAD_GATEWAY]: 'bad-gateway',
   [HttpStatus.SERVICE_UNAVAILABLE]: 'service-unavailable',
   [HttpStatus.GATEWAY_TIMEOUT]: 'gateway-timeout',
+  [HttpStatus.PAYMENT_REQUIRED]: 'payment-required',
+  [HttpStatus.GONE]: 'gone',
+  [HttpStatus.PAYLOAD_TOO_LARGE]: 'payload-too-large',
+  [HttpStatus.UNSUPPORTED_MEDIA_TYPE]: 'unsupported-media-type',
 };
+
+// Mensajes fijos para errores del parser: nunca se refleja el mensaje interno.
+const CLIENT_ERROR_DETAILS: Record<number, string> = {
+  [HttpStatus.BAD_REQUEST]: 'Malformed request body',
+  [HttpStatus.PAYLOAD_TOO_LARGE]: 'Request body too large',
+  [HttpStatus.UNSUPPORTED_MEDIA_TYPE]: 'Unsupported content type',
+};
+
+function isClientHttpError(error: unknown): error is Error & { status: number } {
+  const status = (error as { status?: unknown; expose?: unknown })?.status;
+  return typeof status === 'number' && status >= 400 && status < 500 && (error as { expose?: unknown }).expose === true;
+}
 
 @Catch()
 export class ProblemDetailsFilter implements ExceptionFilter {
@@ -92,6 +112,10 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       } else if (dbCode === '23503') {
         status = HttpStatus.CONFLICT;
         detail = 'Operation conflicts with existing related records';
+      } else if (isClientHttpError(exception)) {
+        // Errores del parser HTTP (body-parser / http-errors): son del cliente, no un 500.
+        status = exception.status;
+        detail = CLIENT_ERROR_DETAILS[status] ?? 'The request could not be processed';
       } else {
         // Eje D: un error no controlado nunca debe reflejar el mensaje interno al cliente.
         detail = 'An unexpected internal error occurred';

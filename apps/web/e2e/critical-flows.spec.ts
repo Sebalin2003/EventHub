@@ -81,7 +81,20 @@ test.describe('Eje A - escenarios críticos E2E', () => {
 
     await page.getByRole('button', { name: 'Ver mis entradas' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Mis entradas' })).toBeVisible()
-    await expect(page.locator('.ticket-row').filter({ hasText: 'E-commerce para Emprendimientos' }).first()).toBeVisible()
+    const row = page.locator('.ticket-row').filter({ hasText: 'E-commerce para Emprendimientos' }).first()
+    await expect(row).toBeVisible()
+
+    // El código visible es el mismo que valida el staff en la puerta (no el UUID interno).
+    await row.locator('.ticket-row__summary').click()
+    await expect(row.locator('.ticket-qr small')).toHaveText(/^EVT-[0-9A-F]{16}$/)
+
+    // «Mis compras» refleja la orden real y no ofrece un reembolso local que no existiría en el backend.
+    await mainNav(page).getByRole('button', { name: 'Mis compras', exact: true }).click()
+    const purchase = page.locator('.purchase').filter({ hasText: 'E-commerce para Emprendimientos' }).filter({ hasText: 'CONFIRMADO' }).first()
+    if (!(await purchase.locator('.purchase__detail').isVisible())) await purchase.locator('.purchase__summary').click()
+    await expect(purchase.getByRole('button', { name: 'Ver 2 entradas' })).toBeVisible()
+    await expect(purchase.getByRole('button', { name: 'Solicitar cancelación' })).toHaveCount(0)
+    await expect(purchase.getByText(/contactá al organizador del evento/)).toBeVisible()
   })
 
   test('A4. El organizador crea y publica un evento desde el asistente de 5 pasos', async ({ page }) => {
@@ -182,6 +195,36 @@ test.describe('Eje A - escenarios críticos E2E', () => {
 
     await buyerContext.close()
     await staffContext.close()
+  })
+
+  test('A9. Un pago rechazado muestra el motivo y permite reintentar con otra tarjeta', async ({ page }) => {
+    await gotoHome(page)
+    await loginWithCredentials(page, 'javier@eventhub.com.ar')
+    await openEventFromExplore(page, 'E-commerce', 'E-commerce para Emprendimientos')
+    await page.getByRole('button', { name: 'Elegir entradas' }).click()
+    await page.locator('.ticket-choice label').first().click()
+    await page.getByRole('button', { name: 'Reservar y continuar' }).click()
+
+    const fillCard = async (number: string) => {
+      await page.getByPlaceholder('4242 4242 4242 4242').fill(number)
+      await page.getByPlaceholder('NOMBRE APELLIDO').fill('JAVIER ROMERO')
+      await page.getByPlaceholder('MM/AA').fill('12/30')
+      await page.getByPlaceholder('123').fill('123')
+      await page.getByRole('button', { name: /Confirmar compra/ }).click()
+    }
+
+    // Tarjeta de prueba que el mock SOAP rechaza por fondos insuficientes (pasa Luhn).
+    const rejected = page.waitForResponse(response => /\/api\/orders\/[^/]+\/pay$/.test(new URL(response.url()).pathname))
+    await fillCard('4242424242014001')
+    expect((await rejected).status()).toBe(402)
+    await expect(page.locator('.form-error').filter({ hasText: 'Fondos insuficientes' })).toBeVisible()
+
+    // La orden rechazada se canceló: el checkout vuelve a la reserva y el reintento crea una orden nueva.
+    await expect(page.getByRole('button', { name: 'Reservar y continuar' })).toBeVisible()
+    await page.getByRole('button', { name: 'Reservar y continuar' }).click()
+    await expect(page.getByRole('heading', { name: 'Medio de pago' })).toBeVisible()
+    await fillCard('4242424242424242')
+    await expect(page.getByRole('heading', { level: 1, name: 'Compra confirmada' })).toBeVisible()
   })
 
   test('A7. Un visitante crea su cuenta y queda con sesión iniciada', async ({ page }) => {

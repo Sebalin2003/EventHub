@@ -126,6 +126,30 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
       expect(order.status).toBe(OrderStatus.PENDING);
     });
 
+    it('encola requests simultáneos con la misma Idempotency-Key: una sola reserva y la misma orden', async () => {
+      const stored: any[] = [];
+      orderRepo.save.mockImplementation(async (order: any) => {
+        const saved = { ...order, id: 'order-idem' };
+        stored.push(saved);
+        return saved;
+      });
+      orderRepo.findOne.mockImplementation(async ({ where }: any) =>
+        stored.find(order => order.idempotencyKey === where.idempotencyKey && order.userId === where.userId) ?? null);
+      const dto = { items: [{ eventId: 'evt-1', ticketType: 'General', quantity: 1 }] } as any;
+
+      const results = await Promise.all(Array.from({ length: 5 }, () => service.create('user-1', dto, 'key-1')));
+
+      expect(new Set(results.map(order => order.id))).toEqual(new Set(['order-idem']));
+      expect(inventory.createHold).toHaveBeenCalledTimes(1);
+      expect(stored).toHaveLength(1);
+    });
+
+    it('no encola entre usuarios distintos aunque compartan la clave', async () => {
+      const dto = { items: [{ eventId: 'evt-1', ticketType: 'General', quantity: 1 }] } as any;
+      await Promise.all([service.create('user-1', dto, 'misma-clave'), service.create('user-2', dto, 'misma-clave')]);
+      expect(inventory.createHold).toHaveBeenCalledTimes(2);
+    });
+
     it('rechaza un tipo de entrada inexistente con 400', async () => {
       await expect(
         service.create('user-1', { items: [{ eventId: 'evt-1', ticketType: 'Gold', quantity: 1 }] } as any),

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ticketDisplayCode } from '../../types'
 import type { Event, Order, Ticket } from '../../types'
 import QRCode from '../shared/QRCode'
 import { Breadcrumb, EmptyState, StatusBadge, useToast } from '../shared/Ui'
@@ -26,6 +27,7 @@ export default function MyTicketsPage({ orders, events, onHome }: { orders: Orde
       ticketTypeId: '',
       ticketTypeName: ticket.ticketType ?? 'Entrada',
       qrCode: ticket.code,
+      code: ticket.code,
       status: ticket.status === 'CANCELLED' ? 'cancelado' : ticket.status === 'USED' || ticket.status === 'SCANNED' ? 'usado' : 'activo',
       eventTitle: event?.title ?? 'Evento',
       eventDate: event?.date ?? new Date().toISOString(),
@@ -42,7 +44,7 @@ export default function MyTicketsPage({ orders, events, onHome }: { orders: Orde
   })
 
   function download(ticket: Ticket) {
-    try { downloadTicketPng(ticket); notify(`Entrada ${ticket.id} descargada como imagen.`, 'success') }
+    try { downloadTicketPng(ticket); notify(`Entrada ${ticketDisplayCode(ticket)} descargada como imagen.`, 'success') }
     catch { notify('No se pudo generar la imagen de la entrada.', 'error') }
   }
 
@@ -54,7 +56,7 @@ export default function MyTicketsPage({ orders, events, onHome }: { orders: Orde
       <div className="ticket-list">{filtered.map(ticket => {
         const event = events.find(item => item.id === ticket.eventId || item.apiId === ticket.eventId)
         const open = expanded === ticket.id
-        return <article className="ticket-row" key={ticket.id}><button className="ticket-row__summary" aria-expanded={open} onClick={() => setExpanded(open ? null : ticket.id)}><span className="ticket-row__date"><b>{new Date(ticket.eventDate).getDate()}</b>{new Date(ticket.eventDate).toLocaleDateString('es-AR', { month: 'short' })}</span><span><strong>{ticket.eventTitle}</strong><small>{ticket.ticketTypeName}{ticket.seatLabel ? ` · ${ticket.seatLabel}` : ''}</small></span><StatusBadge tone={ticket.status === 'activo' ? 'success' : ticket.status === 'cancelado' ? 'danger' : 'warning'}>{ticket.status}</StatusBadge><span aria-hidden="true">{open ? '−' : '+'}</span></button>{open && <div className="ticket-row__detail"><div><p><b>Recinto</b>{event?.venueName ?? ticket.venueName}</p><p><b>Titular</b>{ticket.holderName}</p><p><b>Código</b>{ticket.id}</p><button className="button button--secondary" onClick={() => download(ticket)} disabled={ticket.status === 'cancelado'}>Descargar PNG</button></div><div className="ticket-qr"><QRCode value={ticket.qrCode} size={132} /><small>{ticket.id}</small></div></div>}</article>
+        return <article className="ticket-row" key={ticket.id}><button className="ticket-row__summary" aria-expanded={open} onClick={() => setExpanded(open ? null : ticket.id)}><span className="ticket-row__date"><b>{new Date(ticket.eventDate).getDate()}</b>{new Date(ticket.eventDate).toLocaleDateString('es-AR', { month: 'short' })}</span><span><strong>{ticket.eventTitle}</strong><small>{ticket.ticketTypeName}{ticket.seatLabel ? ` · ${ticket.seatLabel}` : ''}</small></span><StatusBadge tone={ticket.status === 'activo' ? 'success' : ticket.status === 'cancelado' ? 'danger' : 'warning'}>{ticket.status}</StatusBadge><span aria-hidden="true">{open ? '−' : '+'}</span></button>{open && <div className="ticket-row__detail"><div><p><b>Recinto</b>{event?.venueName ?? ticket.venueName}</p><p><b>Titular</b>{ticket.holderName}</p><p><b>Código</b>{ticketDisplayCode(ticket)}</p><button className="button button--secondary" onClick={() => download(ticket)} disabled={ticket.status === 'cancelado'}>Descargar PNG</button></div><div className="ticket-qr"><QRCode value={ticket.qrCode} size={132} /><small>{ticketDisplayCode(ticket)}</small></div></div>}</article>
       })}</div>}
   </main>
 }

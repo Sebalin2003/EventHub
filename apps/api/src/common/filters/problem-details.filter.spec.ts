@@ -136,4 +136,29 @@ describe('ProblemDetailsFilter (Eje B: contrato de errores RFC 9457)', () => {
 
     expect(response.setHeader).toHaveBeenCalledWith('Content-Type', 'application/problem+json');
   });
+
+  it('mapea un cuerpo demasiado grande del parser a 413 sin exponer el mensaje interno', () => {
+    const tooLarge = Object.assign(new Error('request entity too large: limit 102400'), { status: 413, expose: true, type: 'entity.too.large' });
+
+    filter.catch(tooLarge, host);
+
+    expect(response.status).toHaveBeenCalledWith(413);
+    const body = response.json.mock.calls[0][0];
+    expect(body).toMatchObject({ status: 413, title: 'Payload Too Large', detail: 'Request body too large' });
+    expect(JSON.stringify(body)).not.toContain('102400');
+  });
+
+  it('un error con status 4xx pero sin expose sigue siendo 500', () => {
+    filter.catch(Object.assign(new Error('interno'), { status: 404 }), host);
+
+    expect(response.status).toHaveBeenCalledWith(500);
+  });
+
+  it('usa títulos propios para 402 y 410', () => {
+    filter.catch(new HttpException('rechazado', HttpStatus.PAYMENT_REQUIRED), host);
+    filter.catch(new HttpException('vencido', HttpStatus.GONE), host);
+
+    expect(response.json.mock.calls[0][0]).toMatchObject({ title: 'Payment Required', type: 'https://eventhub.com/errors/payment-required' });
+    expect(response.json.mock.calls[1][0]).toMatchObject({ title: 'Gone', type: 'https://eventhub.com/errors/gone' });
+  });
 });

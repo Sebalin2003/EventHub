@@ -159,6 +159,8 @@ export interface Ticket {
   ticketTypeId: string
   ticketTypeName: string
   qrCode: string
+  /** Código que valida el staff en la puerta (EVT-…). Las entradas de demostración usan su id. */
+  code?: string
   status: 'activo' | 'usado' | 'cancelado'
   usedAt?: string
   eventTitle: string
@@ -168,6 +170,11 @@ export interface Ticket {
   holderName: string
   seatId?: string
   seatLabel?: string
+}
+
+/** Código visible de una entrada: el de la API si existe, si no el id de la entrada de demostración. */
+export function ticketDisplayCode(ticket: Pick<Ticket, 'id' | 'code'>): string {
+  return ticket.code ?? ticket.id
 }
 
 export interface CheckInRecord {

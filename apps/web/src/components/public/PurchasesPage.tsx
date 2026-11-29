@@ -64,6 +64,7 @@ export default function PurchasesPage({ orders, events, currentUser, dispatch, o
     }
   })
   const sourceOrders = apiMapped.length ? apiMapped : orders
+  const apiOrderIds = new Set(apiMapped.map(order => order.id))
   const sorted = [...sourceOrders].sort((a, b) => new Date(b.purchasedAt).getTime() - new Date(a.purchasedAt).getTime())
 
   function requestRefund(order: Order) {
@@ -96,14 +97,18 @@ export default function PurchasesPage({ orders, events, currentUser, dispatch, o
         const event = events.find(item => item.id === order.eventId || item.apiId === order.eventId)
         const open = expanded === order.id
         const policy = order.refundPolicySnapshot
-        const eligible = isEligible(order, event)
+        // Las órdenes reales (API) se reembolsan solo desde administración u organización (Eje D):
+        // el comprador no ve el reembolso local de la demo, que no cambiaría nada en el backend.
+        const fromApi = apiOrderIds.has(order.id)
+        const eligible = !fromApi && isEligible(order, event)
+        const ticketCount = fromApi ? order.quantity : order.tickets.length
         const paidCents = order.totalCents ?? Math.round(order.total * 100)
         const refundCents = Math.round(paidCents * (policy?.percentage ?? 0) / 100)
         return <article className="purchase" key={order.id}>
           <button className="purchase__summary" aria-expanded={open} onClick={() => setExpanded(open ? null : order.id)}><span><small>Orden #{order.id}</small><strong>{event?.title ?? 'Evento'}</strong><span>{new Date(order.purchasedAt).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' })}</span></span><StatusBadge tone={order.status === 'confirmado' ? 'success' : order.status === 'reembolsado' ? 'info' : 'danger'}>{order.status}</StatusBadge><b>{formatMoney(paidCents)}</b><span aria-hidden="true">{open ? '−' : '+'}</span></button>
           {open && <div className="purchase__detail">
             <dl className="money-breakdown"><div><dt>{order.ticketTypeName} × {order.quantity}</dt><dd>{formatMoney(order.subtotalCents ?? Math.round(order.unitPrice * order.quantity * 100))}</dd></div>{order.items?.[0]?.seatLabels.length ? <div><dt>Localidades</dt><dd>{order.items[0].seatLabels.join('; ')}</dd></div> : null}<div><dt>Cargos</dt><dd>{formatMoney(order.serviceFeeCents ?? Math.round(order.serviceFee * 100))}</dd></div><div className="total"><dt>Total</dt><dd>{formatMoney(paidCents)}</dd></div></dl>
-            <div className="purchase__actions"><button className="button button--ghost" onClick={onTickets}>Ver {order.tickets.length} {order.tickets.length === 1 ? 'entrada' : 'entradas'}</button>{eligible && refundOrder !== order.id && <button className="button button--danger" onClick={() => { setRefundOrder(order.id); setConfirmed(false) }}>Solicitar cancelación</button>}{!eligible && order.status === 'confirmado' && <p className="policy-note">Esta orden no cumple actualmente la política de reembolso: {policy?.label}</p>}</div>
+            <div className="purchase__actions"><button className="button button--ghost" onClick={onTickets}>Ver {ticketCount} {ticketCount === 1 ? 'entrada' : 'entradas'}</button>{eligible && refundOrder !== order.id && <button className="button button--danger" onClick={() => { setRefundOrder(order.id); setConfirmed(false) }}>Solicitar cancelación</button>}{fromApi && order.status === 'confirmado' && <p className="policy-note">Para cancelar o reembolsar esta compra, contactá al organizador del evento: el reembolso lo procesa la organización y cancela las entradas.</p>}{!fromApi && !eligible && order.status === 'confirmado' && <p className="policy-note">Esta orden no cumple actualmente la política de reembolso: {policy?.label}</p>}</div>
             {refundOrder === order.id && <section className="refund-panel"><h2>Confirmar cancelación y reembolso</h2><p>Esta acción cancela todas las entradas de la orden y no puede deshacerse.</p><dl><div><dt>Importe pagado</dt><dd>{formatMoney(paidCents)}</dd></div><div><dt>Deducciones</dt><dd>{formatMoney(paidCents - refundCents)}</dd></div><div className="total"><dt>A devolver</dt><dd>{formatMoney(refundCents)}</dd></div><div><dt>Destino</dt><dd>Medio de pago original</dd></div></dl><label className="demo-control">Resultado de demostración<select value={outcome} onChange={event => setOutcome(event.target.value as typeof outcome)}><option value="approved">Reembolso aprobado</option><option value="failed">Error del proveedor</option></select></label><label className="irreversible-check"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />Confirmo que quiero cancelar estas entradas.</label><div><button className="button button--danger" disabled={!confirmed} onClick={() => requestRefund(order)}>Confirmar cancelación</button><button className="button button--ghost" onClick={() => setRefundOrder(null)}>Volver</button></div></section>}
           </div>}
         </article>
