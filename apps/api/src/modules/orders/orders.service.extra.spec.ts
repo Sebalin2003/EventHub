@@ -470,4 +470,116 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
       }
     });
   });
+
+  describe('Mercado Pago Checkout Pro', () => {
+    it('crea preferencia para orden pendiente con hold activo', async () => {
+      const order = new Order();
+      order.id = 'ord-mp';
+      order.userId = 'user-1';
+      order.status = OrderStatus.PENDING;
+      order.total = 2500;
+      order.items = [{ eventId: 'evt-1', ticketType: 'General', ticketTypeId: 'tt-1', quantity: 2 } as any];
+      order.holds = [{ eventId: 'evt-1', holdId: 'h-1', expiresAt: new Date(Date.now() + 60_000).toISOString() }];
+      orderRepo.findOne.mockResolvedValue(order);
+      inventory.isHoldActive.mockReturnValue(true);
+      payments.createMercadoPagoPreference = vi.fn().mockResolvedValue({
+        preferenceId: 'pref-1',
+        initPoint: 'https://mp.test/init',
+        sandboxInitPoint: 'https://mp.test/sandbox',
+      });
+
+      const res = await service.createMercadoPagoPreference('ord-mp', buyer, 'http://localhost:5173');
+      expect(res.preferenceId).toBe('pref-1');
+      expect(payments.createMercadoPagoPreference).toHaveBeenCalledWith(
+        expect.objectContaining({ orderId: 'ord-mp', amount: 2500 }),
+      );
+    });
+
+    it('rechaza crear preferencia si la orden no está pendiente o si el hold expiró', async () => {
+      const paid = Object.assign(new Order(), { id: 'ord-1', userId: 'user-1', status: OrderStatus.PAID });
+      orderRepo.findOne.mockResolvedValueOnce(paid);
+      payments.createMercadoPagoPreference = vi.fn();
+      await expect(service.createMercadoPagoPreference('ord-1', buyer, 'http://localhost:5173')).rejects.toThrow(ConflictException);
+
+      const expired = new Order();
+      expired.id = 'ord-exp';
+      expired.userId = 'user-1';
+      expired.status = OrderStatus.PENDING;
+      expired.holds = [{ eventId: 'evt-1', holdId: 'h-exp', expiresAt: new Date(Date.now() - 1000).toISOString() }];
+      orderRepo.findOne.mockResolvedValueOnce(expired);
+      inventory.isHoldActive.mockReturnValue(false);
+
+      await expect(service.createMercadoPagoPreference('ord-exp', buyer, 'http://localhost:5173')).rejects.toThrow(GoneException);
+    });
+
+    it('devuelve la orden y sus tickets de forma idempotente si ya estaba PAID', async () => {
+      const paid = Object.assign(new Order(), { id: 'ord-1', userId: 'user-1', status: OrderStatus.PAID });
+      orderRepo.findOne.mockResolvedValue(paid);
+      payments.verifyMercadoPagoPayment = vi.fn();
+      tickets.findByUserId = vi.fn().mockResolvedValue([{ id: 't-1', orderId: 'ord-1' }]);
+
+      const res = await service.confirmMercadoPagoPayment('ord-1', 'pay-1', buyer);
+      expect(res.tickets).toHaveLength(1);
+      expect(payments.verifyMercadoPagoPayment).not.toHaveBeenCalled();
+    });
+
+    it('rechaza confirmar pago si la orden no está pendiente, si externalReference no coincide o si MP no aprobó', async () => {
+      payments.verifyMercadoPagoPayment = vi.fn();
+
+      const cancelled = new Order();
+      cancelled.id = 'ord-c';
+      cancelled.userId = 'user-1';
+      cancelled.status = OrderStatus.CANCELLED;
+      orderRepo.findOne.mockResolvedValueOnce(cancelled);
+      await expect(service.confirmMercadoPagoPayment('ord-c', 'pay-1', buyer)).rejects.toThrow(ConflictException);
+
+      const pending = new Order();
+      pending.id = 'ord-p';
+      pending.userId = 'user-1';
+      pending.status = OrderStatus.PENDING;
+      pending.items = [];
+      orderRepo.findOne.mockResolvedValue(pending);
+
+      payments.verifyMercadoPagoPayment.mockResolvedValueOnce({
+        id: 'pay-1',
+        status: 'approved',
+        statusDetail: 'accredited',
+        externalReference: 'otra-orden',
+        amount: 100,
+      });
+      await expect(service.confirmMercadoPagoPayment('ord-p', 'pay-1', buyer)).rejects.toThrow(ConflictException);
+
+      payments.verifyMercadoPagoPayment.mockResolvedValueOnce({
+        id: 'pay-2',
+        status: 'rejected',
+        statusDetail: 'cc_rejected',
+        externalReference: 'ord-p',
+        amount: 100,
+      });
+      await expect(service.confirmMercadoPagoPayment('ord-p', 'pay-2', buyer)).rejects.toThrow(HttpException);
+    });
+
+    it('confirma pago aprobado en Mercado Pago, registra venta y emite tickets', async () => {
+      const pending = new Order();
+      pending.id = 'ord-ok';
+      pending.userId = 'user-1';
+      pending.status = OrderStatus.PENDING;
+      pending.total = 1500;
+      pending.holds = [{ eventId: 'evt-1', holdId: 'h-1', expiresAt: new Date(Date.now() + 60_000).toISOString() }];
+      pending.items = [{ eventId: 'evt-1', ticketType: 'General', ticketTypeId: 'tt-1', quantity: 1 } as any];
+      orderRepo.findOne.mockResolvedValue(pending);
+
+      payments.verifyMercadoPagoPayment = vi.fn().mockResolvedValue({
+        id: 'pay-ok',
+        status: 'approved',
+        statusDetail: 'accredited',
+        externalReference: 'ord-ok',
+        amount: 1500,
+      });
+
+      const res = await service.confirmMercadoPagoPayment('ord-ok', 'pay-ok', buyer);
+      expect(res.status).toBe(OrderStatus.PAID);
+      expect(res.tickets).toHaveLength(2);
+    });
+  });
 });
