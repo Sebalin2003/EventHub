@@ -13,6 +13,7 @@ import { useToast } from '../shared/Ui'
 import { LanguageSelect, useI18n } from '../../i18n'
 import BrandLogo from '../shared/BrandLogo'
 import { addFavorite, fetchFavorites, removeFavorite } from '../../api/favorites'
+import { ApiProblemError, confirmMercadoPagoPayment } from '../../api/orders'
 
 type PublicView = 'home' | 'explore' | 'detail' | 'checkout' | 'confirmation' | 'tickets' | 'favorites' | 'purchases'
 type PendingIntent = { kind: 'favorite' | 'buy'; eventId: string }
@@ -43,6 +44,33 @@ export default function PublicPortal({ state, dispatch, currentUser, onLogin, on
     if (!currentUser) return
     if (localStorage.getItem('eventhub-access-token')) {
       fetchFavorites().then(eventIds => dispatch({ type: 'SET_FAVORITES', userId: currentUser.id, eventIds })).catch(() => undefined)
+    }
+  }, [currentUser?.id])
+
+  useEffect(() => {
+    if (!currentUser) return
+    const params = new URLSearchParams(window.location.search)
+    const mpStatus = params.get('mp_status')
+    const orderId = params.get('orderId')
+    const paymentId = params.get('payment_id') || params.get('collection_id')
+    if (!mpStatus || !orderId) return
+
+    window.history.replaceState({}, '', window.location.pathname)
+    if (mpStatus === 'approved' && paymentId) {
+      confirmMercadoPagoPayment(orderId, paymentId)
+        .then(() => {
+          notify('Pago aprobado con Mercado Pago. Tus entradas ya están disponibles.', 'success')
+          setView('tickets')
+        })
+        .catch(caught => {
+          const msg = caught instanceof ApiProblemError ? caught.detail ?? caught.message : 'No se pudo confirmar el pago de Mercado Pago.'
+          notify(msg, 'error')
+        })
+    } else if (mpStatus === 'pending' || mpStatus === 'in_process') {
+      notify('Tu pago en Mercado Pago quedó pendiente de acreditación.', 'info')
+      setView('purchases')
+    } else {
+      notify('El pago en Mercado Pago no se completó o fue cancelado.', 'error')
     }
   }, [currentUser?.id])
 

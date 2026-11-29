@@ -15,7 +15,7 @@ import {
 } from '@nestjs/common';
 import type { Response as ExpressResponse } from 'express';
 import { OrdersService, Buyer } from './orders.service.js';
-import { CreateOrderDto, PayOrderDto } from './dto/create-order.dto.js';
+import { CreateOrderDto, PayOrderDto, CreateMpPreferenceDto, ConfirmMpPaymentDto } from './dto/create-order.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
@@ -89,6 +89,33 @@ export class OrdersController {
     }
 
     return this.ordersService.pay(id, buyer, card);
+  }
+
+  @Post(':id/mercadopago/preference')
+  async createMpPreference(
+    @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) body: CreateMpPreferenceDto,
+  ) {
+    const buyer: Buyer = {
+      sub: req.user.sub || req.user.id,
+      email: req.user.email || 'user@example.com',
+    };
+    const backUrl = body.backUrl || process.env.FRONTEND_URL || 'http://localhost:5173';
+    return this.ordersService.createMercadoPagoPreference(id, buyer, backUrl);
+  }
+
+  @Post(':id/mercadopago/confirm')
+  async confirmMpPayment(
+    @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) body: ConfirmMpPaymentDto,
+  ) {
+    const buyer: Buyer = {
+      sub: req.user.sub || req.user.id,
+      email: req.user.email || 'user@example.com',
+    };
+    return this.ordersService.confirmMercadoPagoPayment(id, body.paymentId, buyer);
   }
 
   @Patch(':id/cancel')

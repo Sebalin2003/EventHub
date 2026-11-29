@@ -75,3 +75,23 @@ export function payOrder(orderId: string, card: string) {
 export function getOrders() {
   return authed<ApiOrder[]>('/api/orders')
 }
+
+export function createMercadoPagoPreference(orderId: string, backUrl: string) {
+  return authed<{ preferenceId: string; initPoint: string; sandboxInitPoint: string }>(
+    `/api/orders/${orderId}/mercadopago/preference`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ backUrl }),
+    },
+  )
+}
+
+export function confirmMercadoPagoPayment(orderId: string, paymentId: string) {
+  return authed<ApiOrder & { tickets?: unknown[] }>(
+    `/api/orders/${orderId}/mercadopago/confirm`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ paymentId }),
+    },
+  )
+}

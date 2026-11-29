@@ -4,7 +4,7 @@ import { activeHolds, effectiveAvailability, formatMoney, isSeatUnavailable } fr
 import type { CheckoutSelection, DemoState, Event, Hold, Order, PaymentAttempt, Seat, Ticket, UserProfile } from '../../types'
 import { Breadcrumb, StatusBadge, useToast } from '../shared/Ui'
 import { useI18n } from '../../i18n'
-import { ApiProblemError, createOrder, payOrder } from '../../api/orders'
+import { ApiProblemError, createMercadoPagoPreference, createOrder, payOrder } from '../../api/orders'
 
 type Props = {
   state: DemoState
@@ -116,6 +116,11 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
     setError('')
     setStep('processing')
     try {
+      if (payMethod === 'mercado-pago') {
+        const pref = await createMercadoPagoPreference(apiOrderId, window.location.origin)
+        window.location.assign(pref.sandboxInitPoint || pref.initPoint)
+        return
+      }
       const paid = await payOrder(apiOrderId, cardNumber.replace(/\s/g, ''))
       const paidTotalCents = Math.round(Number(paid.total) * 100)
       const tickets = (paid.tickets ?? []) as Array<{ id: string; code: string; eventId: string; ticketType: string | null; status: string; createdAt: string }>
@@ -202,7 +207,8 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
             {step === 'payment' && <form className="checkout-step__body payment-form" onSubmit={pay}>
               <fieldset className="payment-methods"><legend>{t('paymentMethod')}</legend>{[['card', t('card')], ['paypal', t('paypal')], ['mercado-pago', t('mercadoPago')]].map(([value, label]) => <label key={value}><input type="radio" name="payment" value={value} checked={payMethod === value} onChange={() => setPayMethod(value)} />{label}</label>)}</fieldset>
               {payMethod === 'card' && <><label>{t('cardNumber')}<input required inputMode="numeric" autoComplete="cc-number" placeholder="4242 4242 4242 4242" value={cardNumber} onChange={event => setCardNumber(event.target.value)} /></label><label>{t('cardName')}<input required autoComplete="cc-name" placeholder="NOMBRE APELLIDO" value={cardName} onChange={event => setCardName(event.target.value)} /></label><div className="field-row"><label>{t('expiration')}<input required placeholder="MM/AA" autoComplete="cc-exp" value={cardExpiry} onChange={event => setCardExpiry(event.target.value)} /></label><label>CVV<input required inputMode="numeric" placeholder="123" autoComplete="cc-csc" value={cardCvv} onChange={event => setCardCvv(event.target.value)} /></label></div></>}
-              <button className="button button--primary button--block" type="submit">{t('confirmPurchase')} · {formatMoney(subtotalCents + feeCents, locale)}</button>
+              {payMethod === 'mercado-pago' && <p className="field-hint">Serás redirigido al entorno seguro de Mercado Pago (Checkout Pro) para completar tu pago.</p>}
+              <button className="button button--primary button--block" type="submit">{payMethod === 'mercado-pago' ? 'Pagar con Mercado Pago' : t('confirmPurchase')} · {formatMoney(subtotalCents + feeCents, locale)}</button>
             </form>}
           </section>
         </div>

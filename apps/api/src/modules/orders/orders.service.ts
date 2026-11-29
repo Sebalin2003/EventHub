@@ -352,6 +352,11 @@ export class OrdersService {
     }
 
     // Fase 3: Confirmar holds, pasar a PAID, registrar venta, emitir tickets y encolar outbox en la misma transacción.
+    return this.finalizePaidOrder(order, buyer);
+  }
+
+  private async finalizePaidOrder(order: Order, buyer: Buyer) {
+    const userId = buyer.sub;
     const result = await this.runInTransaction(async manager => {
       if (this.inventory && order.holds) {
         for (const hold of order.holds) {
@@ -398,6 +403,97 @@ export class OrdersService {
 
     this.logger.log(`Order paid: ${order.id} (${result.length} tickets)`);
     return { ...order, tickets: result };
+  }
+
+  async createMercadoPagoPreference(orderId: string, buyer: Buyer, backUrlBase: string) {
+    if (!this.payments || typeof (this.payments as PaymentsService).createMercadoPagoPreference !== 'function') {
+      throw new ServiceUnavailableException('Servicio de Mercado Pago no disponible');
+    }
+
+    const order = await this.findOne(orderId, buyer.sub);
+    if (order.status !== OrderStatus.PENDING) {
+      throw new ConflictException(`Order is already ${order.status}`);
+    }
+    if (this.inventory && order.holds && order.holds.length > 0) {
+      if (order.holds.some(hold => !this.inventory!.isHoldActive(hold.holdId, buyer.sub))) {
+        await this.cancelPending(order);
+        throw new GoneException('Reservation expired; the order was cancelled');
+      }
+    }
+
+    const totalQty = order.items?.reduce((sum, item) => sum + item.quantity, 0) ?? 1;
+    const title = `EventHub · ${totalQty} entrada${totalQty === 1 ? '' : 's'} (Orden ${order.id.slice(0, 8)})`;
+
+    return (this.payments as PaymentsService).createMercadoPagoPreference({
+      orderId: order.id,
+      title,
+      amount: Number(order.total),
+      payerEmail: buyer.email,
+      backUrlBase,
+    });
+  }
+
+  async confirmMercadoPagoPayment(orderId: string, paymentId: string, buyer: Buyer) {
+    if (!this.payments || typeof (this.payments as PaymentsService).verifyMercadoPagoPayment !== 'function') {
+      throw new ServiceUnavailableException('Servicio de Mercado Pago no disponible');
+    }
+
+    const existing = await this.findOne(orderId, buyer.sub);
+    if (existing.status === OrderStatus.PAID) {
+      const tickets = this.tickets ? await this.tickets.findByUserId(buyer.sub) : [];
+      return { ...existing, tickets: tickets.filter(t => t.orderId === existing.id) };
+    }
+    if (existing.status !== OrderStatus.PENDING) {
+      throw new ConflictException(`Order is already ${existing.status}`);
+    }
+
+    const mpPayment = await (this.payments as PaymentsService).verifyMercadoPagoPayment(paymentId);
+    if (mpPayment.externalReference && mpPayment.externalReference !== orderId) {
+      throw new ConflictException('El pago de Mercado Pago no corresponde a esta orden');
+    }
+    if (mpPayment.status !== 'approved') {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.PAYMENT_REQUIRED,
+          message: `El pago en Mercado Pago no fue aprobado (estado: ${mpPayment.status})`,
+          orderId,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+
+    let lockedOrder = existing;
+    if (this.dataSource) {
+      lockedOrder = await this.dataSource.transaction(async manager => {
+        const locked = await manager
+          .getRepository(Order)
+          .createQueryBuilder('order')
+          .setLock('pessimistic_write')
+          .where('order.id = :id', { id: orderId })
+          .getOne();
+
+        if (!locked) throw new NotFoundException('Order not found');
+        if (locked.userId !== buyer.sub) {
+          throw new ForbiddenException('Acceso denegado: No posee permisos para acceder a este recurso');
+        }
+        if (locked.status === OrderStatus.PAID) {
+          return locked;
+        }
+        if (locked.status !== OrderStatus.PENDING) {
+          throw new ConflictException(`Order is already ${locked.status}`);
+        }
+        locked.items = await manager.getRepository(OrderItem).find({ where: { orderId } });
+        locked.startProcessing();
+        return manager.getRepository(Order).save(locked);
+      });
+    }
+
+    if (lockedOrder.status === OrderStatus.PAID) {
+      const tickets = this.tickets ? await this.tickets.findByUserId(buyer.sub) : [];
+      return { ...lockedOrder, tickets: tickets.filter(t => t.orderId === lockedOrder.id) };
+    }
+
+    return this.finalizePaidOrder(lockedOrder, buyer);
   }
 
   async cancel(orderId: string, userId: string) {

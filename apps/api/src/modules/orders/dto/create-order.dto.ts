@@ -35,3 +35,15 @@ export class PayOrderDto {
   @Matches(/^[\d ]{12,23}$/, { message: 'card must contain 12 to 19 digits' })
   card: string;
 }
+
+export class CreateMpPreferenceDto {
+  @IsOptional()
+  @IsString()
+  backUrl?: string;
+}
+
+export class ConfirmMpPaymentDto {
+  @IsString()
+  @IsNotEmpty()
+  paymentId: string;
+}

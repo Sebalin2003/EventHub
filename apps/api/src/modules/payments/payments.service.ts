@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { IsBoolean, IsNumber, IsOptional, IsPositive, IsString, Matches } from 'class-validator';
 import * as soap from 'soap';
 
@@ -503,6 +503,116 @@ export class PaymentsService {
       code: 'APPROVED',
       reason: 'Pago procesado exitosamente vía pasarela SOAP.',
       faultType: 'NONE',
+    };
+  }
+
+  /** Crea una preferencia de Checkout Pro en Mercado Pago para una orden pendiente. */
+  async createMercadoPagoPreference(input: {
+    orderId: string;
+    title: string;
+    amount: number;
+    payerEmail?: string;
+    backUrlBase: string;
+  }): Promise<{ preferenceId: string; initPoint: string; sandboxInitPoint: string }> {
+    const token = process.env.MP_ACCESS_TOKEN?.trim();
+    if (!token) {
+      throw new ServiceUnavailableException('Mercado Pago no está configurado (MP_ACCESS_TOKEN faltante)');
+    }
+
+    const base = input.backUrlBase.replace(/\/+$/, '');
+    const payload: Record<string, unknown> = {
+      items: [
+        {
+          id: input.orderId,
+          title: input.title,
+          quantity: 1,
+          unit_price: Number(input.amount.toFixed(2)),
+          currency_id: 'ARS',
+        },
+      ],
+      external_reference: input.orderId,
+      back_urls: {
+        success: `${base}/?mp_status=approved&orderId=${encodeURIComponent(input.orderId)}`,
+        failure: `${base}/?mp_status=failure&orderId=${encodeURIComponent(input.orderId)}`,
+        pending: `${base}/?mp_status=pending&orderId=${encodeURIComponent(input.orderId)}`,
+      },
+      ...(input.payerEmail ? { payer: { email: input.payerEmail } } : {}),
+      ...(base.startsWith('https://') ? { auto_return: 'approved' } : {}),
+    };
+
+    const response = await fetch('https://api.mercadopago.com/checkout/preferences', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5000),
+    });
+
+    const data = (await response.json().catch(() => null)) as
+      | { id?: string; init_point?: string; sandbox_init_point?: string; message?: string }
+      | null;
+
+    if (!response.ok || !data?.id || !data?.init_point) {
+      this.logger.warn(`Mercado Pago preference error (${response.status}): ${data?.message ?? 'unknown'}`);
+      throw new ServiceUnavailableException(
+        data?.message || 'No se pudo crear la preferencia de pago en Mercado Pago',
+      );
+    }
+
+    return {
+      preferenceId: data.id,
+      initPoint: data.init_point,
+      sandboxInitPoint: data.sandbox_init_point ?? data.init_point,
+    };
+  }
+
+  /** Verifica el estado real de un pago en Mercado Pago por su payment_id. */
+  async verifyMercadoPagoPayment(paymentId: string): Promise<{
+    id: string;
+    status: string;
+    statusDetail: string;
+    externalReference?: string;
+    amount: number;
+  }> {
+    const token = process.env.MP_ACCESS_TOKEN?.trim();
+    if (!token) {
+      throw new ServiceUnavailableException('Mercado Pago no está configurado (MP_ACCESS_TOKEN faltante)');
+    }
+
+    const response = await fetch(
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+
+    const data = (await response.json().catch(() => null)) as
+      | {
+          id?: number | string;
+          status?: string;
+          status_detail?: string;
+          external_reference?: string;
+          transaction_amount?: number;
+          message?: string;
+        }
+      | null;
+
+    if (!response.ok || !data?.status) {
+      this.logger.warn(`Mercado Pago verify error (${response.status}): ${data?.message ?? 'unknown'}`);
+      throw new ServiceUnavailableException(
+        data?.message || 'No se pudo verificar el pago en Mercado Pago',
+      );
+    }
+
+    return {
+      id: String(data.id ?? paymentId),
+      status: data.status,
+      statusDetail: data.status_detail ?? '',
+      externalReference: data.external_reference,
+      amount: Number(data.transaction_amount ?? 0),
     };
   }
 }

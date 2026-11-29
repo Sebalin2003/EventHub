@@ -81,6 +81,7 @@ services:
       # Sin valor fijo en el repo: se toma de un .env local o, si no existe,
       # la API genera un secreto aleatorio al arrancar (ver apps/api/src/common/config/jwt-secret.ts).
       - JWT_SECRET=${JWT_SECRET:-}
+      - MP_ACCESS_TOKEN=${MP_ACCESS_TOKEN:-}
     ports:
       - '3000:3000'
     depends_on:
