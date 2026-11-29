@@ -9,7 +9,7 @@
 - **Repositorio GitHub:** [https://github.com/Sebalin2003/EventHub](https://github.com/Sebalin2003/EventHub)
 - **Tag de Release:** `v1.0-final` (se mueve una única vez a la punta de `main` con CI en verde, en la etapa 8). El tag `v1.0-testing` conserva la entrega anterior.
 - **Pipeline de CI (GitHub Actions):** [workflow CI](https://github.com/Sebalin2003/EventHub/actions/workflows/ci.yml); run vigente: [46165701834](https://github.com/Sebalin2003/EventHub/actions/runs/46165701834), 28/11/2026, commit `65e0dd8`, **6/6 jobs exitosos** en 12 min 05 s.
-- **Suite E2E / Responsive / Accesibilidad:** `apps/web/e2e/` (Playwright + axe-core: 18 pruebas verdes en el run `46165701834`; desde el 29/11 son 21 con el registro de cuentas, 21/21 verificado en local el 29/11/2026; pendiente del próximo run de CI)
+- **Suite E2E / Responsive / Accesibilidad:** `apps/web/e2e/` (Playwright + axe-core: 18 pruebas verdes en el run `46165701834`; desde el 29/11 son 22 con el registro de cuentas y el pago rechazado, 22/22 verificado en local el 29/11/2026; pendiente del próximo run de CI)
 - **Evidencia Lighthouse:** `docs/evidencias/lighthouse-home-desktop.json` y `docs/evidencias/lighthouse-home-mobile.json` (100/100 en Accessibility)
 - **Manual de usuario:** [MANUAL_USUARIO.md](./MANUAL_USUARIO.md)
 - **Prueba exploratoria:** [PRUEBA_EXPLORATORIA.md](./PRUEBA_EXPLORATORIA.md)
@@ -42,7 +42,7 @@
 1. **Pruebas Unitarias y de Dominio:** Cobertura de lógica de negocio, validaciones, factorías, estrategias criptográficas y máquina de estados (State Pattern).
 2. **Pruebas de Integración:** verificación de repositorios TypeORM y suite dedicada contra PostgreSQL y RabbitMQ reales (`integration-real-deps.e2e-spec.ts`, 17 tests), además de consumidores AMQP, topología DLQ y adaptadores de pasarela de pago (`soap-contract.e2e-spec.ts`, 9 tests contra un servidor SOAP real).
 3. **Pruebas de Contrato y API:** OpenAPI 3.1 publicado en `GET /openapi.json`, WSDL de pagos y colección Postman versionada con casos de éxito y error por endpoint. La colección se ejecuta con Newman dentro del CI contra la API levantada con PostgreSQL y RabbitMQ reales.
-4. **Pruebas de Punta a Punta (E2E):** 18 pruebas Playwright en 3 archivos (6 críticas, 3 responsive y 9 de accesibilidad), 18/18 en el run `46165701834` sin reintentos. El 29/11 se sumaron 3 por el registro de cuentas (A7, A8 y la auditoría axe del formulario): 21 pruebas (8 críticas, 3 responsive y 10 de accesibilidad), 21/21 verificado en local el 29/11/2026; pendiente del próximo run de CI. Las suites E2E de API corren tres veces en el job de build y tests. La integración usa PostgreSQL y RabbitMQ de CI; SOAP y geocodificación se prueban mediante servicios mock del proyecto.
+4. **Pruebas de Punta a Punta (E2E):** 18 pruebas Playwright en 3 archivos (6 críticas, 3 responsive y 9 de accesibilidad), 18/18 en el run `46165701834` sin reintentos. El 29/11 se sumaron 4: A7 y A8 (registro de cuentas), A9 (pago rechazado y reintento) y la auditoría axe del formulario de registro. Total: 22 pruebas (9 críticas, 3 responsive y 10 de accesibilidad), 22/22 verificado en local el 29/11/2026; pendiente del próximo run de CI. Las suites E2E de API corren tres veces en el job de build y tests. La integración usa PostgreSQL y RabbitMQ de CI; SOAP y geocodificación se prueban mediante servicios mock del proyecto.
 5. **Pruebas No Funcionales:** Gitleaks, smoke Docker, k6 y ZAP corren en el CI y pasaron en el run `46165701834`. La carga k6 incluye ahora crear orden y pagar: p95 263,79 ms y `http_req_failed` 0,00 %. Lighthouse cuenta con evidencia del 12/11.
 
 ### 1.3 Entornos y Datos de Prueba
@@ -66,7 +66,7 @@
   - Contratos OpenAPI 3.1 y WSDL validados; colección Postman de 96 requests / 176 aserciones ejecutada con Newman sin fallos.
   - Eje C: la evidencia de caída/recovery muestra los mensajes pendientes y el reintento ensayado (`docs/evidencias/broker-recovery.json`); no demuestra una garantía absoluta de cero pérdida. También hay pruebas de DLQ/reproceso, consumidor idempotente y outbox. La carga k6 del run `46165701834` reporta p95 263,79 ms y 0,00 % de errores.
   - Estabilidad: el job de build y tests del run `46165701834` ejecuta tres corridas consecutivas de unidad con cobertura y E2E, y terminó en verde.
-  - Defectos EVH-101 a EVH-108, con reproducción y causa raíz, en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). Los estados de Jira no están verificados.
+  - Defectos EVH-101 a EVH-125, con reproducción y causa raíz, en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). Los estados de Jira no están verificados.
   - Prueba del manual y prueba exploratoria del docente: **pendientes de ejecución en clase**; no se declaran ejecutadas.
   - G4 (Teams), G5 (Jira), G7 (demo) y G9 (contraste final) quedan pendientes de ejecución externa. G8 está documentado; resta que el equipo confirme las atribuciones y complete la validación oral.
   - Quality Gate de Sonar: **no configurado** por falta de cuenta/token; no se declara cumplido.
@@ -186,7 +186,7 @@ Las historias se priorizan con **MOSCOW** (Must / Should / Could / Won't). La ma
 | HU-03-C2 | `orders.service.spec.ts` (idempotencia) + `critical-scenarios.e2e-spec.ts` Esc. 4 | PASA |
 | HU-03-C3 | `order-state.spec.ts` (transición inválida 409) | PASA |
 | HU-04-C1 | `payments.service.spec.ts` (flujo exitoso) | PASA |
-| HU-04-C2 | `payments.service.spec.ts` (Business Fault) | PASA |
+| HU-04-C2 | `payments.service.spec.ts` (Business Fault) + Playwright `critical-flows.spec.ts` A9 (verificado en local el 29/11/2026; pendiente del próximo run de CI) | PASA |
 | HU-04-C3 | `payments.service.spec.ts` (timeout 5 s) | PASA |
 | HU-04-C4 | `payments.service.spec.ts` (Circuit Breaker) | PASA |
 | HU-04-C5 | `payments.service.spec.ts` (XXE) | PASA |
@@ -238,6 +238,7 @@ Los escenarios corren contra el stack Docker (web + API + PostgreSQL + RabbitMQ)
 | **A6** | Staff valida una entrada y detecta el segundo uso | `apps/web/e2e/critical-flows.spec.ts` |
 | **A7** | Un visitante crea su cuenta contra la API real y queda con sesión iniciada | `apps/web/e2e/critical-flows.spec.ts` |
 | **A8** | El registro valida el formulario y rechaza un email ya registrado (409) sin otorgar sesión | `apps/web/e2e/critical-flows.spec.ts` |
+| **A9** | Un pago rechazado por el sistema de pagos muestra el motivo y la compra se puede reintentar con otra tarjeta | `apps/web/e2e/critical-flows.spec.ts` |
 
 Además, se conservan los 6 escenarios de integración lógica de la API (`apps/api/test/critical-scenarios.e2e-spec.ts`), que se ejecutan en el job de build/tests. Los anteriores no reemplazan a los de Playwright: los nuevos sí atraviesan HTTP, base de datos y navegador reales.
 
@@ -255,7 +256,7 @@ Evidencia versionada: `apps/web/e2e/a11y.spec.ts`, `apps/web/e2e/responsive.spec
 
 | Actividad | Estado | Evidencia |
 |---|---|---|
-| Manual de usuario | **Documentado**, pendiente de ejecución del docente | [MANUAL_USUARIO.md](./MANUAL_USUARIO.md) (tareas A1–A6, O1–O3, S1–S3, AD1, T1–T4 y registro final) |
+| Manual de usuario | **Documentado**, pendiente de ejecución del docente | [MANUAL_USUARIO.md](./MANUAL_USUARIO.md) (tareas A0–A6, O1–O3, S1–S3, AD1, T1–T4 y registro final) |
 | Prueba exploratoria interna | **Ejecutada** el 07/11/2026 (~10 min, 6 sondeos) | [PRUEBA_EXPLORATORIA.md](./PRUEBA_EXPLORATORIA.md); defectos EVH-107 y EVH-108 |
 | Prueba exploratoria del docente | **Pendiente** de la clase | Tabla de registro al final de [PRUEBA_EXPLORATORIA.md](./PRUEBA_EXPLORATORIA.md) |
 
@@ -372,6 +373,23 @@ Evidencia versionada: `apps/web/e2e/`, `apps/web/playwright-report/` (generado e
 | **EVH-106** | Intento de inyección de prompt con `Ignore previous instructions` revelaba directivas del sistema. | Mayor | Media | CERRADO | Ausencia de guardrails de entrada en el módulo de IA. Se implementó un filtro de patrones regex OWASP LLM01 con respuesta segura predefinida. |
 | **EVH-107** | El login con contraseña incorrecta mostraba «Usuario no encontrado», un mensaje engañoso que sugería que el email no existía. | Menor | Media | CERRADO | La UI traducía cualquier fallo a `userNotFound`. Se reemplazó por «Credenciales inválidas» / «Invalid credentials» (`invalidCredentials` en `i18n.tsx`) y el escenario Playwright A5 verifica el mensaje y que no se persista el token. |
 | **EVH-108** | Al recargar la página en el paso «Medio de pago», el checkout pierde el contexto y vuelve al inicio. | Menor | Baja | ABIERTO (con workaround) | El paso y el `holdId` viven solo en el estado de React; la reserva sigue activa hasta su TTL de 5 minutos. No hay pérdida de datos ni órdenes duplicadas. Workaround: reabrir el evento y reiniciar la compra, esperar el vencimiento del HOLD o usar **Restablecer demo**. Plan: persistir vista y `holdId` en `sessionStorage` y restaurar el paso al recargar. |
+| **EVH-109** | Compra y check-in de la web no usaban el backend | Bloqueante | Alta | CERRADO | El checkout, «Mis entradas» y el portal del staff trabajaban sobre `demoStore.ts`. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-110** | Sobreventa por tipo de entrada: pago sin transacción ni bloqueo (DataSource no inyectado) | Crítica | Alta | CERRADO | `DataSource` se importaba como solo tipo (`import { type DataSource }`) en `OrdersService` y `EventsService`; la metadata compilada era `Function`, Nest inyectaba `undefined` por `@Optional()` y el pago corría sin transacción ni bloqueo de fila. Se importa como valor y se quitó `@Optional()`. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-111** | El comprador podía reembolsarse y la entrada seguía siendo válida | Crítica | Alta | CERRADO | El reembolso no exigía rol ni cancelaba entradas ni devolvía cupo. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-112** | Endpoints de pagos sin autenticación permitían bloquear las compras | Crítica | Alta | CERRADO | Los endpoints directos de pagos no tenían guard de autenticación ni de rol. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-113** | El check-in concurrente aceptaba la misma entrada varias veces | Crítica | Alta | CERRADO | El check-in leía el estado y luego guardaba, sin condición atómica. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-114** | Secreto JWT versionado permitía forjar tokens de administrador | Crítica | Alta | CERRADO | Secreto JWT en texto plano en el repositorio y valor por defecto en el código. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-115** | Imagen Docker con dependencias con CVE altas | Mayor | Alta | CERRADO | El CI auditaba un lockfile y la imagen se construía con otro. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-116** | Pago sin tarjeta dejaba la orden pagada sin cobrar | Mayor | Alta | CERRADO | Camino alternativo que cambiaba el estado sin pasar por el pago. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-117** | Idempotency-Key concurrente respondía 500 o 409 | Mayor | Media | CERRADO | Cada duplicado tomaba su propia reserva antes de detectar la clave repetida. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-118** | Consumidor de mensajes no idempotente tras reiniciar la API | Mayor | Media | CERRADO | La clave de deduplicación no se persistía. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-119** | CORS aceptaba orígenes por sufijo | Mayor | Media | CERRADO | CORS comparaba por sufijo (`endsWith`). Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-120** | La web se servía en modo desarrollo sin cabeceras de seguridad | Mayor | Media | CERRADO | El contenedor web ejecutaba `npm run dev`. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-121** | Tras un pago rechazado el checkout quedaba trabado | Mayor | Media | CERRADO | El checkout descartaba la reserva pero quedaba en el paso de pago. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-122** | «Mis compras» simulaba un reembolso para compras reales | Mayor | Media | CERRADO | La página reutilizaba el reembolso de la demo local también para órdenes de la API. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-123** | Límites de abuso incompletos (registro, Retry-After, 413) | Menor | Media | CERRADO | El limitador contaba también los logins correctos; faltaban límites por IP y el mapeo de errores del parser. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-124** | «Mis entradas» mostraba el UUID como código | Menor | Baja | CERRADO | La vista usaba el `id` de la entrada en lugar de `code`. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
+| **EVH-125** | Manual de usuario desactualizado (documentación) | Menor | Media | CERRADO | El manual no se actualizó al conectar la web con la API. Detalle y evidencia en [REGISTRO_DEFECTOS.md](./REGISTRO_DEFECTOS.md). |
 
 ---
 

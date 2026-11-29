@@ -23,11 +23,11 @@ Este manual permite ejecutar las tareas principales del sistema sin conocimiento
    docker ps
    ```
 
-   Deben aparecer `eventhub_db`, `eventhub_broker`, `eventhub_api` y `eventhub_web` con estado `(healthy)`.
+   Deben aparecer `eventhub_db`, `eventhub_broker`, `eventhub_soap_mock`, `eventhub_geocode_mock`, `eventhub_api` y `eventhub_web` con estado `(healthy)`.
 
 4. Abrir el navegador en **http://localhost:5173**.
 
-> La aplicación usa datos de demostración guardados en el navegador (`localStorage`). Si una tarea no muestra el estado esperado porque se ejecutó antes, usar **Restablecer demo** en la pantalla de inicio de sesión y volver a empezar.
+> Las compras, las órdenes, las entradas y el check-in se guardan en el backend (API + PostgreSQL), no en el navegador. Para empezar con datos limpios, ejecutar `docker compose down -v` y volver a levantar el sistema. El botón **Restablecer demo** de la pantalla de inicio de sesión solo reinicia el estado local del navegador; no borra compras ni entradas.
 
 ---
 
@@ -59,11 +59,17 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 
 ### 2.3 Datos precargados útiles
 
-- **Evento para comprar:** «E-commerce para Emprendimientos» (online, 12/11/2026).
-- **Evento para check-in:** «Argentina Tech Summit 2026».
-- **Entradas para check-in:** `TKT-001`, `TKT-002`, `TKT-003` (activas) y `TKT-004` (ya utilizada).
-- **Tarjeta de prueba:** `4242 4242 4242 4242`, nombre `MARIA GONZALEZ`, vencimiento `12/30`, CVV `123`.
-- **Resultado del pago:** en el checkout hay un selector **Resultado de la demo** con las opciones **Aprobado** y **Rechazado**.
+- **Evento para comprar y para el check-in:** «E-commerce para Emprendimientos» (online). Las fechas del catálogo se calculan al crear la base, así que todos los eventos quedan en el futuro.
+- **Entradas para el check-in:** las que se compran en la tarea A4. Su código (`EVT-…`) se ve en **Mis entradas** (tarea A5) y es el mismo que codifica el QR.
+- **Tarjeta aprobada:** `4242 4242 4242 4242`, nombre `MARIA GONZALEZ`, vencimiento `12/30`, CVV `123`.
+- **Tarjetas que el sistema de pagos legado (mock SOAP) responde distinto** (mismo nombre, vencimiento y CVV):
+
+| Tarjeta | Respuesta del sistema de pagos | Qué muestra la web | Estado de la orden |
+|---|---|---|---|
+| `4242 4242 4201 4001` | Fondos insuficientes | «El pago fue rechazado por el proveedor: Fondos insuficientes en la cuenta del titular.» | Cancelada |
+| `4242 4242 4200 4002` | Tarjeta vencida | «El pago fue rechazado por el proveedor: La tarjeta provista se encuentra vencida.» | Cancelada |
+| `4242 4242 4208 5001` | Falla técnica | «La pasarela de pagos no está disponible temporalmente…» | Pendiente (se puede reintentar) |
+| `4242 4242 4204 9999` | No responde en 5 s | «Timeout del proveedor. La orden quedó pendiente.» | Pendiente (se puede reintentar) |
 
 ---
 
@@ -132,12 +138,11 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
    - Nombre: `MARIA GONZALEZ`
    - Vencimiento: `12/30`
    - CVV: `123`
-7. Verificar que **Resultado de la demo** esté en **Aprobado**.
-8. Presionar **Confirmar compra — $ …**.
+7. Presionar **Confirmar compra · $ …**.
 
 **Resultado esperado:** se abre la pantalla **Compra confirmada**, con el número de orden y 2 entradas emitidas.
 
-9. Presionar **Ver mis entradas**.
+8. Presionar **Ver mis entradas**.
 
 **Resultado esperado:** se abre **Mis entradas** y aparece la entrada del evento comprado.
 
@@ -146,7 +151,7 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 1. Ir a **Mis entradas**.
 2. Presionar una entrada para expandirla.
 
-**Resultado esperado:** se muestran el código, el estado y el código QR.
+**Resultado esperado:** se muestran el código de la entrada (`EVT-…`), el estado y el código QR. Ese código es el que valida el staff en la puerta (tarea S1).
 
 3. Presionar el botón de descarga.
 
@@ -154,11 +159,15 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 
 ### Tarea A6 — Provocar un pago rechazado (camino alternativo)
 
-1. Repetir los pasos 1 a 7 de la tarea A4.
-2. En **Resultado de la demo**, elegir **Rechazado**.
+1. Repetir los pasos 1 a 5 de la tarea A4.
+2. Completar la tarjeta `4242 4242 4201 4001`, nombre `MARIA GONZALEZ`, vencimiento `12/30` y CVV `123`.
 3. Presionar **Confirmar compra**.
 
-**Resultado esperado:** se muestra «El pago fue rechazado…», no se emite ninguna entrada y la reserva temporal se libera. Se puede volver a intentar.
+**Resultado esperado:** se muestra «El pago fue rechazado por el proveedor: Fondos insuficientes en la cuenta del titular. Volvé a reservar para intentar de nuevo.», no se emite ninguna entrada y la orden queda cancelada. El checkout vuelve a la selección de entradas.
+
+4. Presionar **Reservar y continuar**, completar la tarjeta `4242 4242 4242 4242` y presionar **Confirmar compra**.
+
+**Resultado esperado:** se abre **Compra confirmada**.
 
 ---
 
@@ -201,15 +210,15 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 ### Tarea S1 — Validar una entrada
 
 1. Iniciar sesión con el perfil **Staff** (o `staff@eventhub.com.ar` / `password`).
-2. En **Seleccionar evento**, presionar **Argentina Tech Summit 2026**.
-3. En el campo **Escanear código QR o introducir ID**, escribir `TKT-001`.
+2. En **Seleccionar evento**, presionar **E-commerce para Emprendimientos**.
+3. En el campo **Escanear código QR o introducir ID**, escribir el código de una entrada comprada en la tarea A4 (el `EVT-…` que muestra **Mis entradas**).
 4. Presionar **Validar**.
 
 **Resultado esperado:** se muestra **Entrada válida**, el nombre del asistente y el evento. El contador de ingresados aumenta.
 
 ### Tarea S2 — Detectar el doble uso
 
-1. Sin salir de la pantalla anterior, volver a escribir `TKT-001`.
+1. Sin salir de la pantalla anterior, volver a escribir el mismo código.
 2. Presionar **Validar**.
 
 **Resultado esperado:** se muestra **Entrada ya utilizada** y no se incrementa el contador de ingresados.
@@ -221,7 +230,7 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 
 **Resultado esperado:** se muestra **Entrada inválida**.
 
-> Para repetir las tareas S1 y S2 desde cero, usar **Restablecer demo** en la pantalla de inicio de sesión. El check-in del frontend usa el almacenamiento local de la demostración.
+> El check-in se valida en el backend: una entrada sirve una sola vez, también desde otro navegador o dispositivo. Para repetir S1 y S2, comprar otra entrada (tarea A4).
 
 ---
 
@@ -266,7 +275,7 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 1. Iniciar una compra y llegar al paso **Medio de pago**.
 2. Recargar la página (F5).
 
-**Resultado esperado:** la aplicación vuelve a un estado consistente. Si la reserva temporal sigue vigente, se conserva; si venció, se informa y se libera el inventario. No se emite una orden duplicada.
+**Resultado esperado:** la aplicación vuelve al inicio sin cobrar ni emitir entradas (defecto conocido EVH-108, severidad Menor). La orden queda pendiente y su reserva se libera sola al vencer (5 minutos). No se crea ninguna orden duplicada. Para continuar, volver a elegir entradas.
 
 ### Tarea T4 — Volver atrás durante el checkout
 
@@ -283,10 +292,10 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 |---|---|---|
 | Contraseña incorrecta | Error de credenciales, la sesión no se inicia | Verificar email y contraseña; usar `password` |
 | La reserva temporal vence | «La reserva temporal venció…» y se vuelve al paso 1 | Volver a seleccionar entradas |
-| Pago rechazado | «El pago fue rechazado…» y se libera la reserva | Revisar el selector de resultado y reintentar |
-| Entrada ya utilizada | «Entrada ya utilizada» | Usar otra entrada o restablecer la demo |
+| Pago rechazado | «El pago fue rechazado por el proveedor: …» y el checkout vuelve a la selección | Usar la tarjeta `4242 4242 4242 4242`; las de la tabla de la sección 2.3 se rechazan a propósito |
+| Entrada ya utilizada | «Entrada ya utilizada» | Cada entrada se valida una sola vez; comprar otra (tarea A4) |
 | Evento sin stock | El tipo de entrada figura como no disponible | Elegir otro tipo de entrada u otro evento |
-| No se ven datos demo | Catálogo vacío o estados inesperados | Presionar **Restablecer demo** y volver a iniciar sesión |
+| Catálogo vacío | No aparecen eventos | Verificar con `docker ps` que `eventhub_api` esté `(healthy)`; para reiniciar los datos, `docker compose down -v` y volver a levantar |
 | El puerto 5173 no responde | El navegador no carga la aplicación | Ejecutar `docker compose up -d --build --wait` y verificar `docker ps` |
 
 ---

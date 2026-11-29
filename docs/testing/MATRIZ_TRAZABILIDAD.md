@@ -18,7 +18,7 @@ Los 45 criterios Gherkin de [Clase15_GrupoEventHub_Testing.md](./Clase15_GrupoEv
 | HU-03-C2 | TC-HU03-C2 | Borde | `orders/stage3-integrity.spec.ts` (Idempotency-Key repetida) | Pasa (evidencia previa) | — |
 | HU-03-C3 | TC-HU03-C3 | Negativo | `order-state.spec.ts` (reembolso inválido → 409) | Pasa (evidencia previa) | EVH-104 |
 | HU-04-C1 | TC-HU04-C1 | Positivo | `payments.service.spec.ts` (respuesta aprobada) | Pasa (evidencia previa) | — |
-| HU-04-C2 | TC-HU04-C2 | Negativo | `payments.service.spec.ts` (Business Fault) | Pasa (evidencia previa) | — |
+| HU-04-C2 | TC-HU04-C2 | Negativo | `payments.service.spec.ts` (Business Fault) + Playwright `critical-flows.spec.ts` A9 | Pasa (evidencia previa; A9 verificado en local el 29/11/2026; pendiente del próximo run de CI) | EVH-121 |
 | HU-04-C3 | TC-HU04-C3 | Negativo | `payments.service.spec.ts` (timeout de 5 s) | Pasa (evidencia previa) | EVH-101 |
 | HU-04-C4 | TC-HU04-C4 | Negativo | `payments.service.spec.ts` (Circuit Breaker) | Pasa (evidencia previa) | EVH-101 |
 | HU-04-C5 | TC-HU04-C5 | Negativo | `payments.service.spec.ts` (XXE) | Pasa (evidencia previa) | — |
