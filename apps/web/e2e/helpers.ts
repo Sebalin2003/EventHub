@@ -22,6 +22,17 @@ export async function openLogin(page: Page) {
   await expect(page.getByRole('heading', { name: 'Iniciar sesión', exact: true })).toBeVisible()
 }
 
+export async function openRegister(page: Page) {
+  await openLogin(page)
+  await page.getByRole('button', { name: 'Crear cuenta', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Crear cuenta' })).toBeVisible()
+}
+
+/** Email único por corrida: el registro persiste en la base real del stack. */
+export function uniqueEmail(prefix: string) {
+  return `${prefix}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}@e2e.eventhub.com.ar`
+}
+
 export async function loginWithDemo(page: Page, role: 'Asistente' | 'Organizador' | 'Staff' | 'Administrador') {
   await openLogin(page)
   await page.getByRole('button', { name: new RegExp(role) }).first().click()
