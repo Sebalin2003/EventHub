@@ -45,5 +45,6 @@ export class CreateMpPreferenceDto {
 export class ConfirmMpPaymentDto {
   @IsString()
   @IsNotEmpty()
+  @Matches(/^\d{1,20}$/, { message: 'paymentId debe ser el número de pago de Mercado Pago' })
   paymentId: string;
 }

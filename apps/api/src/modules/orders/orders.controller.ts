@@ -12,6 +12,7 @@ import {
   Response,
   PreconditionFailedException,
   ValidationPipe,
+  BadRequestException,
 } from '@nestjs/common';
 import type { Response as ExpressResponse } from 'express';
 import { OrdersService, Buyer } from './orders.service.js';
@@ -20,6 +21,27 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { UserRole } from '../identity/entities/user.entity.js';
+import { configuredOrigins, isAllowedOrigin } from '../../common/config/cors.options.js';
+
+/**
+ * Adónde vuelve el comprador desde Mercado Pago. Solo se acepta el origen de la web de EventHub
+ * (la misma lista que CORS); antes cualquier backUrl armaba una redirección abierta hacia otro sitio.
+ */
+export function mercadoPagoReturnOrigin(backUrl?: string): string {
+  const requested = backUrl?.trim() || configuredOrigins()[0] || 'http://localhost:5173';
+  let origin: string;
+  try {
+    const url = new URL(requested);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocolo');
+    origin = url.origin;
+  } catch {
+    throw new BadRequestException('backUrl debe ser una URL http(s) válida');
+  }
+  if (!isAllowedOrigin(origin)) {
+    throw new BadRequestException('backUrl debe apuntar a la web de EventHub');
+  }
+  return origin;
+}
 
 @UseGuards(JwtAuthGuard)
 @Controller('orders')
@@ -101,8 +123,7 @@ export class OrdersController {
       sub: req.user.sub || req.user.id,
       email: req.user.email || 'user@example.com',
     };
-    const backUrl = body.backUrl || process.env.FRONTEND_URL || 'http://localhost:5173';
-    return this.ordersService.createMercadoPagoPreference(id, buyer, backUrl);
+    return this.ordersService.createMercadoPagoPreference(id, buyer, mercadoPagoReturnOrigin(body.backUrl));
   }
 
   @Post(':id/mercadopago/confirm')

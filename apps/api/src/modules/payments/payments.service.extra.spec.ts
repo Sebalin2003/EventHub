@@ -524,32 +524,24 @@ describe('PaymentsService - integración con la pasarela SOAP (Eje C)', () => {
   });
 
   describe('Mercado Pago Checkout Pro', () => {
-    const originalToken = process.env.MP_ACCESS_TOKEN;
-
-    afterEach(() => {
-      vi.unstubAllGlobals();
-      if (originalToken === undefined) delete process.env.MP_ACCESS_TOKEN;
-      else process.env.MP_ACCESS_TOKEN = originalToken;
-    });
-
-    it('rechaza si MP_ACCESS_TOKEN no está configurado', async () => {
-      delete process.env.MP_ACCESS_TOKEN;
-
-      await expect(
-        service.createMercadoPagoPreference({
-          orderId: 'ord-mp-1',
-          title: 'EventHub Test',
-          amount: 1000,
-          backUrlBase: 'http://localhost:5173',
-        }),
-      ).rejects.toThrow('MP_ACCESS_TOKEN');
-
-      await expect(service.verifyMercadoPagoPayment('123')).rejects.toThrow('MP_ACCESS_TOKEN');
-    });
-
-    it('crea la preferencia de Checkout Pro y devuelve initPoint/sandboxInitPoint', async () => {
-      process.env.MP_ACCESS_TOKEN = 'test-mp-token';
-      const fetchMock = vi.fn().mockResolvedValue({
+    const saved = {
+      token: process.env.MP_ACCESS_TOKEN,
+      sandbox: process.env.MP_SANDBOX,
+      notification: process.env.MP_NOTIFICATION_URL,
+    };
+    const restore = (key: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    };
+    const preferenceInput = {
+      orderId: 'ord-mp-1',
+      title: 'Entrada General',
+      amount: 2500,
+      payerEmail: 'buyer@eventhub.com.ar',
+      backUrlBase: 'https://eventhub.up.railway.app/',
+    };
+    const preferenceResponse = () =>
+      vi.fn().mockResolvedValue({
         ok: true,
         status: 201,
         json: async () => ({
@@ -558,46 +550,103 @@ describe('PaymentsService - integración con la pasarela SOAP (Eje C)', () => {
           sandbox_init_point: 'https://sandbox.mercadopago.com.ar/checkout/v1/redirect?pref_id=pref-123',
         }),
       });
+
+    beforeEach(() => {
+      delete process.env.MP_SANDBOX;
+      delete process.env.MP_NOTIFICATION_URL;
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      restore('MP_ACCESS_TOKEN', saved.token);
+      restore('MP_SANDBOX', saved.sandbox);
+      restore('MP_NOTIFICATION_URL', saved.notification);
+    });
+
+    it('sin MP_ACCESS_TOKEN responde 503 con un mensaje para el comprador, sin detalles técnicos', async () => {
+      delete process.env.MP_ACCESS_TOKEN;
+      const fetchMock = vi.fn();
       vi.stubGlobal('fetch', fetchMock);
 
-      const res = await service.createMercadoPagoPreference({
-        orderId: 'ord-mp-1',
-        title: 'Entrada General',
-        amount: 2500,
-        payerEmail: 'buyer@eventhub.com.ar',
-        backUrlBase: 'https://eventhub.up.railway.app/',
-      });
+      for (const call of [
+        () => service.createMercadoPagoPreference(preferenceInput),
+        () => service.verifyMercadoPagoPayment('123'),
+        () => service.refundMercadoPagoPayment('123'),
+      ]) {
+        const error = await call().catch(e => e);
+        expect(error.getStatus()).toBe(503);
+        expect(error.message).not.toContain('MP_ACCESS_TOKEN');
+      }
+      const error = await service.createMercadoPagoPreference(preferenceInput).catch(e => e);
+      expect(error.message).toContain('Podés pagar con tarjeta');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('crea la preferencia de Checkout Pro y con un token TEST- usa el link de sandbox', async () => {
+      process.env.MP_ACCESS_TOKEN = 'TEST-token-de-prueba';
+      const fetchMock = preferenceResponse();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await service.createMercadoPagoPreference(preferenceInput);
 
       expect(res.preferenceId).toBe('pref-123');
-      expect(res.sandboxInitPoint).toContain('pref-123');
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.sandboxInitPoint).toContain('sandbox');
+      expect(res.checkoutUrl).toBe(res.sandboxInitPoint);
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(body.external_reference).toBe('ord-mp-1');
+      expect(body.items[0]).toMatchObject({ unit_price: 2500, currency_id: 'ARS' });
+      expect(body.notification_url).toBeUndefined();
     });
 
-    it('lanza ServiceUnavailableException si Mercado Pago falla al crear preferencia o verificar pago', async () => {
-      process.env.MP_ACCESS_TOKEN = 'test-mp-token';
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: false,
-          status: 500,
-          json: async () => ({ message: 'MP error' }),
-        }),
-      );
+    it('con credenciales productivas usa init_point, y MP_SANDBOX lo puede forzar', async () => {
+      process.env.MP_ACCESS_TOKEN = 'APP_USR-token';
+      vi.stubGlobal('fetch', preferenceResponse());
+      const prod = await service.createMercadoPagoPreference(preferenceInput);
+      expect(prod.checkoutUrl).toBe(prod.initPoint);
 
-      await expect(
-        service.createMercadoPagoPreference({
-          orderId: 'ord-mp-1',
-          title: 'Entrada',
-          amount: 100,
-          backUrlBase: 'http://localhost:5173',
-        }),
-      ).rejects.toThrow('MP error');
-
-      await expect(service.verifyMercadoPagoPayment('999')).rejects.toThrow('MP error');
+      process.env.MP_SANDBOX = 'true';
+      const forced = await service.createMercadoPagoPreference(preferenceInput);
+      expect(forced.checkoutUrl).toBe(forced.sandboxInitPoint);
     });
 
-    it('verifica un pago aprobado en Mercado Pago', async () => {
-      process.env.MP_ACCESS_TOKEN = 'test-mp-token';
+    it('incluye notification_url solo si MP_NOTIFICATION_URL es https', async () => {
+      process.env.MP_ACCESS_TOKEN = 'TEST-token';
+      const fetchMock = preferenceResponse();
+      vi.stubGlobal('fetch', fetchMock);
+
+      process.env.MP_NOTIFICATION_URL = 'https://api.eventhub.test/payments/mercadopago/webhook';
+      await service.createMercadoPagoPreference(preferenceInput);
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).notification_url).toBe(process.env.MP_NOTIFICATION_URL);
+
+      process.env.MP_NOTIFICATION_URL = 'http://localhost:3000/payments/mercadopago/webhook';
+      await service.createMercadoPagoPreference(preferenceInput);
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body).notification_url).toBeUndefined();
+    });
+
+    it('si Mercado Pago falla o no responde, devuelve 503 sin reenviar el mensaje interno de MP', async () => {
+      process.env.MP_ACCESS_TOKEN = 'TEST-token';
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({ message: 'MP error interno' }) }));
+
+      const pref = await service.createMercadoPagoPreference(preferenceInput).catch(e => e);
+      expect(pref.getStatus()).toBe(503);
+      expect(pref.message).not.toContain('MP error interno');
+      const verify = await service.verifyMercadoPagoPayment('999').catch(e => e);
+      expect(verify.getStatus()).toBe(503);
+
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('timeout')));
+      await expect(service.createMercadoPagoPreference(preferenceInput)).rejects.toMatchObject({ status: 503 });
+      await expect(service.verifyMercadoPagoPayment('999')).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('un payment_id inexistente responde 422 (antes 503, que invitaba a reintentar)', async () => {
+      process.env.MP_ACCESS_TOKEN = 'TEST-token';
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({ message: 'Payment not found' }) }));
+
+      await expect(service.verifyMercadoPagoPayment('999999')).rejects.toMatchObject({ status: 422 });
+    });
+
+    it('verifica un pago aprobado en Mercado Pago, incluida la moneda', async () => {
+      process.env.MP_ACCESS_TOKEN = 'TEST-token';
       vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue({
@@ -609,6 +658,7 @@ describe('PaymentsService - integración con la pasarela SOAP (Eje C)', () => {
             status_detail: 'accredited',
             external_reference: 'ord-mp-1',
             transaction_amount: 2500,
+            currency_id: 'ARS',
           }),
         }),
       );
@@ -620,7 +670,25 @@ describe('PaymentsService - integración con la pasarela SOAP (Eje C)', () => {
         statusDetail: 'accredited',
         externalReference: 'ord-mp-1',
         amount: 2500,
+        currency: 'ARS',
       });
+    });
+
+    it('devuelve un pago con una clave de idempotencia fija por pago, y falla con 503 si MP no acepta', async () => {
+      process.env.MP_ACCESS_TOKEN = 'TEST-token';
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 201, json: async () => ({ id: 1 }) });
+      vi.stubGlobal('fetch', fetchMock);
+
+      await service.refundMercadoPagoPayment('987654');
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://api.mercadopago.com/v1/payments/987654/refunds');
+      expect(init.method).toBe('POST');
+      expect(init.headers['X-Idempotency-Key']).toBe('eventhub-refund-987654');
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400, json: async () => ({ message: 'payment not refundable' }) }));
+      await expect(service.refundMercadoPagoPayment('987654')).rejects.toMatchObject({ status: 503 });
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('timeout')));
+      await expect(service.refundMercadoPagoPayment('987654')).rejects.toMatchObject({ status: 503 });
     });
   });
 });

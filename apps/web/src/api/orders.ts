@@ -77,7 +77,7 @@ export function getOrders() {
 }
 
 export function createMercadoPagoPreference(orderId: string, backUrl: string) {
-  return authed<{ preferenceId: string; initPoint: string; sandboxInitPoint: string }>(
+  return authed<{ preferenceId: string; initPoint: string; sandboxInitPoint: string; checkoutUrl?: string }>(
     `/api/orders/${orderId}/mercadopago/preference`,
     {
       method: 'POST',

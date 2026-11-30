@@ -79,7 +79,11 @@ Si deseas activar la mensajería asíncrona real y la cola de mensajes muertos (
 | `JWT_SECRET` | Valor aleatorio propio, por ejemplo la salida de `openssl rand -base64 48` (nunca uno publicado en el repo) | Firma de tokens JWT para autenticación. Obligatorio en producción. |
 | `PAYMENTS_WSDL_URL` | `https://www.dataaccess.com/webservicesserver/NumberConversion.wso?WSDL` | Contrato WSDL del cliente SOAP. |
 | `RABBITMQ_URL` | `amqp://user:password@${{RabbitMQ.RAILWAY_PRIVATE_DOMAIN}}:5672` | *(Solo si agregaste RabbitMQ en el paso 3)* |
-| `FRONTEND_URL` | `https://...` *(se completa tras el paso 5)* | Autorización de origen para CORS. |
+| `FRONTEND_URL` | `https://...` *(se completa tras el paso 5)* | Autorización de origen para CORS. También es la única web a la que Mercado Pago puede devolver al comprador (`backUrl`). |
+| `MP_ACCESS_TOKEN` | Access token de Mercado Pago (`TEST-...` para sandbox) | *(Opcional)* Habilita el pago con Mercado Pago. Sin él la web avisa que no está disponible y se paga con tarjeta. |
+| `MP_SANDBOX` | `true` o `false` | *(Opcional)* Fuerza el link de sandbox o el productivo. Si no se define, se usa sandbox con tokens `TEST-`. |
+| `MP_NOTIFICATION_URL` | `https://<URL pública de la API>/payments/mercadopago/webhook` | *(Opcional, recomendado)* Webhook: confirma la orden aunque el comprador cierre el navegador o el pago se acredite más tarde. Debe ser `https`. |
+| `MP_WEBHOOK_SECRET` | Clave secreta del webhook (panel de Mercado Pago → Webhooks) | *(Opcional, recomendado)* Si está definida, se rechazan los avisos sin firma `x-signature` válida. |
 
 5. **Generar URL pública para la API:**
    - En **Settings** $\rightarrow$ sección **Networking**.

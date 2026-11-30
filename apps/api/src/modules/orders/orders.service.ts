@@ -35,6 +35,14 @@ import { TicketStatus } from '../tickets/entities/ticket.entity.js';
 export type Buyer = { sub: string; email: string };
 export type Actor = { sub: string; role?: string };
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Cupo que se vuelve a tomar cuando el pago de Mercado Pago llega con la reserva vencida: se confirma enseguida.
+const LATE_PAYMENT_HOLD_MS = 60 * 1000;
+const ORDER_STATUS_LABEL: Partial<Record<OrderStatus, string>> = {
+  [OrderStatus.CANCELLED]: 'cancelada',
+  [OrderStatus.REFUNDED]: 'reembolsada',
+};
+
 /**
  * Flujo de compra: crear orden (toma HOLD de inventario, precios del servidor)
  * → pagar (adapter SOAP) → confirmar HOLD, registrar venta y emitir tickets.
@@ -384,9 +392,13 @@ export class OrdersService {
     return this.finalizePaidOrder(order, buyer);
   }
 
-  private async finalizePaidOrder(order: Order, buyer: Buyer) {
+  /**
+   * Con `outerManager` corre dentro de una transacción ya abierta (Mercado Pago: bloqueo, cupo y entradas
+   * en una sola transacción, así un fallo no deja la orden a medio procesar). Sin él abre la suya.
+   */
+  private async finalizePaidOrder(order: Order, buyer: Buyer, outerManager?: EntityManager) {
     const userId = buyer.sub;
-    const result = await this.runInTransaction(async manager => {
+    const work = async (manager?: EntityManager) => {
       if (this.inventory && order.holds) {
         for (const hold of order.holds) {
           await this.inventory.commitHold(hold.eventId, hold.holdId, userId);
@@ -428,7 +440,8 @@ export class OrdersService {
       }, manager);
 
       return tickets;
-    });
+    };
+    const result = outerManager ? await work(outerManager) : await this.runInTransaction(work);
 
     this.logger.log(`Order paid: ${order.id} (${result.length} tickets)`);
     return { ...order, tickets: result };
@@ -462,22 +475,84 @@ export class OrdersService {
     });
   }
 
+  /**
+   * Vuelta del comprador desde Checkout Pro. Consulta el pago en Mercado Pago (nunca confía en la URL)
+   * y lo liquida con las mismas reglas que el webhook.
+   */
   async confirmMercadoPagoPayment(orderId: string, paymentId: string, buyer: Buyer) {
+    const payments = this.requireMercadoPago();
+
+    const existing = await this.findOne(orderId, buyer.sub);
+    // Reintento con el mismo pago (u orden pagada antes de registrar mpPaymentId): idempotente, sin llamar a MP.
+    if (existing.status === OrderStatus.PAID && (!existing.mpPaymentId || existing.mpPaymentId === paymentId)) {
+      return this.withOrderTickets(existing, buyer.sub);
+    }
+
+    const mpPayment = await payments.verifyMercadoPagoPayment(paymentId);
+    return this.settleMercadoPagoPayment(orderId, mpPayment, buyer);
+  }
+
+  /**
+   * Webhook de Mercado Pago (notification_url). El aviso solo trae el id del pago: el estado, la orden,
+   * el importe y la moneda se leen de la API de Mercado Pago con el token propio, así que un aviso
+   * falsificado no puede pagar nada. Los rechazos definitivos responden 200 (MP no reintenta);
+   * los errores transitorios se propagan como 5xx para que Mercado Pago vuelva a avisar.
+   */
+  async handleMercadoPagoNotification(paymentId: string): Promise<{ processed: boolean; status: string }> {
+    const payments = this.requireMercadoPago();
+
+    let mpPayment: Awaited<ReturnType<PaymentsService['verifyMercadoPagoPayment']>>;
+    try {
+      mpPayment = await payments.verifyMercadoPagoPayment(paymentId);
+    } catch (error) {
+      if (error instanceof UnprocessableEntityException) return { processed: false, status: 'payment_not_found' };
+      throw error;
+    }
+
+    const orderId = mpPayment.externalReference;
+    if (!orderId || !UUID_PATTERN.test(orderId)) return { processed: false, status: 'not_an_eventhub_payment' };
+    if (mpPayment.status !== 'approved') return { processed: false, status: mpPayment.status };
+
+    const order = await this.orderRepo.findOne({ where: { id: orderId }, relations: { user: true } });
+    if (!order) return { processed: false, status: 'order_not_found' };
+    if (order.status === OrderStatus.PAID && order.mpPaymentId === mpPayment.id) {
+      return { processed: true, status: 'already_paid' };
+    }
+
+    try {
+      await this.settleMercadoPagoPayment(orderId, mpPayment, { sub: order.userId, email: order.user?.email ?? '' });
+      return { processed: true, status: 'paid' };
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() < 500) {
+        this.logger.warn(`Webhook de Mercado Pago, pago ${mpPayment.id} (orden ${orderId}): ${error.message}`);
+        return { processed: true, status: 'rejected' };
+      }
+      throw error;
+    }
+  }
+
+  private requireMercadoPago(): PaymentsService {
     if (!this.payments || typeof (this.payments as PaymentsService).verifyMercadoPagoPayment !== 'function') {
       throw new ServiceUnavailableException('Servicio de Mercado Pago no disponible');
     }
+    return this.payments as PaymentsService;
+  }
 
-    const existing = await this.findOne(orderId, buyer.sub);
-    if (existing.status === OrderStatus.PAID) {
-      const tickets = this.tickets ? await this.tickets.findByUserId(buyer.sub) : [];
-      return { ...existing, tickets: tickets.filter(t => t.orderId === existing.id) };
-    }
-    if (existing.status !== OrderStatus.PENDING) {
-      throw new ConflictException(`Order is already ${existing.status}`);
-    }
-
-    const mpPayment = await (this.payments as PaymentsService).verifyMercadoPagoPayment(paymentId);
-    if (mpPayment.externalReference && mpPayment.externalReference !== orderId) {
+  /**
+   * Convierte un pago de Mercado Pago en entradas. Reglas:
+   * - el pago tiene que referir exactamente a esta orden y estar aprobado;
+   * - importe y moneda tienen que ser los de la orden;
+   * - bloqueo, cupo, cambio a PAID y emisión de entradas van en UNA transacción: si algo falla,
+   *   la orden sigue pendiente y se puede reintentar (antes quedaba en `processing` para siempre);
+   * - si la reserva venció, se vuelve a tomar el cupo; si ya no hay, se cancela la orden y se devuelve el pago;
+   * - un pago aprobado que no puede dar entradas (orden cancelada, importe distinto, pago duplicado) se devuelve.
+   */
+  private async settleMercadoPagoPayment(
+    orderId: string,
+    mpPayment: Awaited<ReturnType<PaymentsService['verifyMercadoPagoPayment']>>,
+    buyer: Buyer,
+  ) {
+    if (mpPayment.externalReference !== orderId) {
       throw new ConflictException('El pago de Mercado Pago no corresponde a esta orden');
     }
     if (mpPayment.status !== 'approved') {
@@ -491,38 +566,123 @@ export class OrdersService {
       );
     }
 
-    let lockedOrder = existing;
-    if (this.dataSource) {
-      lockedOrder = await this.dataSource.transaction(async manager => {
-        const locked = await manager
+    type Settlement = { kind: 'paid'; order: Order; tickets?: unknown[] } | { kind: 'refund'; reason: string };
+    const settlement = await this.runInTransaction(async (manager): Promise<Settlement> => {
+      const order = await this.lockOrderForUpdate(orderId, manager);
+      if (order.userId !== buyer.sub) {
+        throw new ForbiddenException('Acceso denegado: No posee permisos para acceder a este recurso');
+      }
+
+      if (order.status === OrderStatus.PAID) {
+        if (!order.mpPaymentId || order.mpPaymentId === mpPayment.id) return { kind: 'paid', order };
+        return { kind: 'refund', reason: 'Esta orden ya estaba pagada con otro pago.' };
+      }
+      if (order.status === OrderStatus.PROCESSING) {
+        throw new ServiceUnavailableException('La orden se está procesando con otro medio de pago. Reintentá en unos segundos.');
+      }
+      if (order.status !== OrderStatus.PENDING) {
+        return { kind: 'refund', reason: `La orden ya estaba ${ORDER_STATUS_LABEL[order.status] ?? order.status}.` };
+      }
+
+      if (!this.paymentMatchesOrder(order, mpPayment)) {
+        this.logger.warn(
+          `Pago MP ${mpPayment.id} con importe ${mpPayment.amount} ${mpPayment.currency ?? '?'} para la orden ${orderId} de ${Number(order.total)} ${PaymentsService.MERCADO_PAGO_CURRENCY}`,
+        );
+        return { kind: 'refund', reason: 'El importe o la moneda del pago no coinciden con la orden.' };
+      }
+
+      if (manager) {
+        order.items = await manager.getRepository(OrderItem).find({ where: { orderId } });
+      }
+      if (!(await this.reserveForLatePayment(order, buyer.sub))) {
+        order.cancel();
+        await (manager ? manager.getRepository(Order) : this.orderRepo).save(order);
+        return { kind: 'refund', reason: 'La reserva había vencido y ya no quedan entradas disponibles; la orden fue cancelada.' };
+      }
+
+      order.mpPaymentId = mpPayment.id;
+      const paid = await this.finalizePaidOrder(order, buyer, manager);
+      return { kind: 'paid', order, tickets: paid.tickets };
+    });
+
+    if (settlement.kind === 'refund') {
+      return this.refundMercadoPagoPayment(mpPayment.id, settlement.reason);
+    }
+    if (settlement.tickets) return { ...settlement.order, tickets: settlement.tickets };
+    return this.withOrderTickets(settlement.order, buyer.sub);
+  }
+
+  private async lockOrderForUpdate(orderId: string, manager?: EntityManager): Promise<Order> {
+    const order = manager
+      ? await manager
           .getRepository(Order)
           .createQueryBuilder('order')
           .setLock('pessimistic_write')
           .where('order.id = :id', { id: orderId })
-          .getOne();
+          .getOne()
+      : await this.orderRepo.findOne({ where: { id: orderId }, relations: { items: true } });
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
+  }
 
-        if (!locked) throw new NotFoundException('Order not found');
-        if (locked.userId !== buyer.sub) {
-          throw new ForbiddenException('Acceso denegado: No posee permisos para acceder a este recurso');
-        }
-        if (locked.status === OrderStatus.PAID) {
-          return locked;
-        }
-        if (locked.status !== OrderStatus.PENDING) {
-          throw new ConflictException(`Order is already ${locked.status}`);
-        }
-        locked.items = await manager.getRepository(OrderItem).find({ where: { orderId } });
-        locked.startProcessing();
-        return manager.getRepository(Order).save(locked);
-      });
+  private paymentMatchesOrder(
+    order: Order,
+    mpPayment: Awaited<ReturnType<PaymentsService['verifyMercadoPagoPayment']>>,
+  ): boolean {
+    const expectedCents = Math.round(Number(order.total) * 100);
+    const paidCents = Math.round(Number(mpPayment.amount) * 100);
+    const currency = (mpPayment.currency ?? '').toUpperCase();
+    return paidCents === expectedCents && currency === PaymentsService.MERCADO_PAGO_CURRENCY;
+  }
+
+  /**
+   * El pago en Mercado Pago puede llegar después de los 5 minutos de la reserva (o después de reiniciar
+   * la API, que pierde las reservas en memoria). Si alguna reserva ya no está activa, se intenta tomar
+   * el cupo de nuevo. Devuelve false si ya no hay entradas disponibles.
+   */
+  private async reserveForLatePayment(order: Order, userId: string): Promise<boolean> {
+    if (!this.inventory || !order.holds?.length) return true;
+    if (order.holds.every(hold => this.inventory!.isHoldActive(hold.holdId, userId))) return true;
+
+    await this.releaseHolds(order.holds, userId);
+    const fresh: Order['holds'] = [];
+    try {
+      for (const item of order.items ?? []) {
+        const hold = await this.inventory.createHold(
+          item.eventId,
+          userId,
+          item.quantity,
+          LATE_PAYMENT_HOLD_MS,
+          item.ticketTypeId ?? undefined,
+        );
+        fresh.push({ eventId: item.eventId, holdId: hold.id, expiresAt: hold.expiresAt });
+      }
+    } catch (error) {
+      await this.releaseHolds(fresh, userId);
+      if (error instanceof ConflictException) return false;
+      throw error;
     }
+    this.logger.log(`Orden ${order.id}: la reserva había vencido; se volvió a tomar el cupo para el pago de Mercado Pago`);
+    order.holds = fresh;
+    return true;
+  }
 
-    if (lockedOrder.status === OrderStatus.PAID) {
-      const tickets = this.tickets ? await this.tickets.findByUserId(buyer.sub) : [];
-      return { ...lockedOrder, tickets: tickets.filter(t => t.orderId === lockedOrder.id) };
+  /** Siempre lanza: 409 si el pago se devolvió, 503 si Mercado Pago no lo aceptó (reintentar vuelve a devolverlo). */
+  private async refundMercadoPagoPayment(paymentId: string, reason: string): Promise<never> {
+    try {
+      await (this.payments as PaymentsService).refundMercadoPagoPayment(paymentId);
+    } catch (error) {
+      this.logger.error(`No se pudo devolver el pago de Mercado Pago ${paymentId}: ${(error as Error).message}`);
+      throw new ServiceUnavailableException(
+        `${reason} No pudimos devolver el pago automáticamente; volvé a intentar en unos minutos.`,
+      );
     }
+    throw new ConflictException(`${reason} Devolvimos el pago en Mercado Pago.`);
+  }
 
-    return this.finalizePaidOrder(lockedOrder, buyer);
+  private async withOrderTickets(order: Order, userId: string) {
+    const tickets = this.tickets ? await this.tickets.findByUserId(userId) : [];
+    return { ...order, tickets: tickets.filter(ticket => ticket.orderId === order.id) };
   }
 
   async cancel(orderId: string, userId: string) {

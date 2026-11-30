@@ -48,6 +48,10 @@ export class Order {
   @Column({ type: 'int', default: 1 })
   version: number;
 
+  // Pago de Mercado Pago que saldó la orden: un pago paga una sola orden y permite detectar cobros duplicados.
+  @Column({ type: 'varchar', length: 64, nullable: true, unique: true })
+  mpPaymentId?: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

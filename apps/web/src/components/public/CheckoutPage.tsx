@@ -44,7 +44,6 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
   const selectedSector = event.sectors?.find(sector => sector.ticketTypeId === ticketTypeId)
   const effectiveQuantity = event.seatingMode === 'numbered' ? seatIds.length : quantity
   const subtotalCents = (selectedType?.priceCents ?? Math.round((selectedType?.price ?? 0) * 100)) * effectiveQuantity
-  const feeCents = Math.round(subtotalCents * 0.04)
   const selection: CheckoutSelection = { ticketTypeId, quantity: effectiveQuantity, seatIds }
 
   const seats = useMemo(() => event.seats?.filter(seat => seat.ticketTypeId === ticketTypeId) ?? [], [event.seats, ticketTypeId])
@@ -118,7 +117,8 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
     try {
       if (payMethod === 'mercado-pago') {
         const pref = await createMercadoPagoPreference(apiOrderId, window.location.origin)
-        window.location.assign(pref.sandboxInitPoint || pref.initPoint)
+        // El backend decide sandbox o producción según las credenciales (antes siempre sandbox).
+        window.location.assign(pref.checkoutUrl || pref.initPoint)
         return
       }
       const paid = await payOrder(apiOrderId, cardNumber.replace(/\s/g, ''))
@@ -147,12 +147,13 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
         ticketTypeName: selectedType.name,
         quantity: effectiveQuantity,
         unitPrice: selectedType.priceCents ? selectedType.priceCents / 100 : selectedType.price,
-        serviceFee: feeCents / 100,
+        serviceFee: 0,
         total: paidTotalCents / 100,
         unitPriceCents: selectedType.priceCents ?? Math.round(selectedType.price * 100),
         subtotalCents,
-        serviceFeeCents: feeCents,
-        totalCents: paidTotalCents + feeCents,
+        // El backend no cobra cargo de servicio: se muestra exactamente lo cobrado.
+        serviceFeeCents: 0,
+        totalCents: paidTotalCents,
         status: 'confirmado',
         purchasedAt: new Date().toISOString(),
         holdId: hold.id,
@@ -221,13 +222,13 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
               <fieldset className="payment-methods"><legend>{t('paymentMethod')}</legend>{[['card', t('card')], ['paypal', t('paypal')], ['mercado-pago', t('mercadoPago')]].map(([value, label]) => <label key={value}><input type="radio" name="payment" value={value} checked={payMethod === value} onChange={() => setPayMethod(value)} />{label}</label>)}</fieldset>
               {payMethod === 'card' && <><label>{t('cardNumber')}<input required inputMode="numeric" autoComplete="cc-number" placeholder="4242 4242 4242 4242" value={cardNumber} onChange={event => setCardNumber(event.target.value)} /></label><label>{t('cardName')}<input required autoComplete="cc-name" placeholder="NOMBRE APELLIDO" value={cardName} onChange={event => setCardName(event.target.value)} /></label><div className="field-row"><label>{t('expiration')}<input required placeholder="MM/AA" autoComplete="cc-exp" value={cardExpiry} onChange={event => setCardExpiry(event.target.value)} /></label><label>CVV<input required inputMode="numeric" placeholder="123" autoComplete="cc-csc" value={cardCvv} onChange={event => setCardCvv(event.target.value)} /></label></div></>}
               {payMethod === 'mercado-pago' && <p className="field-hint">Serás redirigido al entorno seguro de Mercado Pago (Checkout Pro) para completar tu pago.</p>}
-              <button className="button button--primary button--block" type="submit">{payMethod === 'mercado-pago' ? 'Pagar con Mercado Pago' : t('confirmPurchase')} · {formatMoney(subtotalCents + feeCents, locale)}</button>
+              <button className="button button--primary button--block" type="submit">{payMethod === 'mercado-pago' ? 'Pagar con Mercado Pago' : t('confirmPurchase')} · {formatMoney(subtotalCents, locale)}</button>
             </form>}
           </section>
         </div>
         <aside className="order-summary">
           {hold && <div className={`hold-timer${timeLeft < 60 ? ' is-urgent' : ''}`} role="timer" aria-live="polite"><span>{timeLeft < 60 ? 'La reserva vence pronto' : 'Reserva temporal activa'}</span><b>{minutes}:{seconds}</b></div>}
-          <div className="order-summary__box"><h2>{t('orderSummary')}</h2><strong>{event.title}</strong><span>{new Date(event.date).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}</span>{selectedType && <dl><div><dt>{selectedType.name} × {effectiveQuantity}</dt><dd>{formatMoney(subtotalCents, locale)}</dd></div>{seatIds.length > 0 && <div><dt>{t('seats')}</dt><dd>{seatIds.map(id => { const seat = event.seats?.find(item => item.id === id); return seat ? `${seat.row}${seat.number}` : '' }).join(', ')}</dd></div>}<div><dt>{t('serviceFee')}</dt><dd>{formatMoney(feeCents, locale)}</dd></div><div className="total"><dt>{t('total')}</dt><dd>{formatMoney(subtotalCents + feeCents, locale)}</dd></div></dl>}</div>
+          <div className="order-summary__box"><h2>{t('orderSummary')}</h2><strong>{event.title}</strong><span>{new Date(event.date).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}</span>{selectedType && <dl><div><dt>{selectedType.name} × {effectiveQuantity}</dt><dd>{formatMoney(subtotalCents, locale)}</dd></div>{seatIds.length > 0 && <div><dt>{t('seats')}</dt><dd>{seatIds.map(id => { const seat = event.seats?.find(item => item.id === id); return seat ? `${seat.row}${seat.number}` : '' }).join(', ')}</dd></div>}<div className="total"><dt>{t('total')}</dt><dd>{formatMoney(subtotalCents, locale)}</dd></div></dl>}</div>
           <button className="button button--ghost button--block" type="button" onClick={cancelCheckout}>{t('cancelBack')}</button>
         </aside>
       </div>}
