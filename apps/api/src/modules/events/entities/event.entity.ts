@@ -88,6 +88,10 @@ export class Event {
   @Column({ type: 'int' })
   capacity: number;
 
+  // Máximo de entradas que una misma cuenta puede tener para el evento (pagadas + en orden pendiente).
+  @Column({ type: 'int', default: 10 })
+  maxTicketsPerUser: number;
+
   @Column({ type: 'enum', enum: EventStatus, default: EventStatus.DRAFT })
   status: EventStatus;
 

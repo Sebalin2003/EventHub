@@ -1225,7 +1225,7 @@
           ]
         },
         {
-          "name": "POST /inventory/:eventId/holds/:holdId/commit - Commit exitoso",
+          "name": "POST /inventory/:eventId/holds/:holdId/commit - Comprador no puede confirmar (403)",
           "request": {
             "method": "POST",
             "header": [
@@ -1242,8 +1242,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });",
-                  "pm.test('Estado committed', function () { pm.expect(pm.response.json().status).to.eql('committed'); });"
+                  "pm.test('HTTP 403 (solo admin confirma reservas)', function () { pm.response.to.have.status(403); });",
+                  "pm.test('Problem Details (RFC 9457)', function () { pm.expect(pm.response.headers.get('content-type')).to.include('application/problem+json'); });"
                 ]
               }
             }
@@ -1256,10 +1256,10 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{attendeeToken}}"
+                "value": "Bearer {{adminToken}}"
               }
             ],
-            "url": "{{baseUrl}}/inventory/{{eventIdE1}}/holds/{{holdId2}}/commit"
+            "url": "{{baseUrl}}/inventory/{{eventIdE1}}/holds/00000000-0000-4000-8000-000000000000/commit"
           },
           "event": [
             {

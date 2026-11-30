@@ -49,7 +49,7 @@ export type RegisterData = { firstName: string; lastName: string; email: string;
 export type RegisterField = 'firstName' | 'lastName' | 'email' | 'password' | 'confirmPassword'
 export type RegisterFieldError = 'requiredField' | 'invalidEmail' | 'passwordTooShort' | 'passwordsDontMatch'
 
-// La API exige 6 caracteres; la web pide 8 (mínimo recomendado por OWASP ASVS).
+// Mismo mínimo que la API (8, recomendado por OWASP ASVS).
 export const MIN_PASSWORD_LENGTH = 8
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 

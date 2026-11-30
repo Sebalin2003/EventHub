@@ -55,7 +55,8 @@ export class TicketsController {
   @Get('user/:userId')
   findByUser(@Request() req: any, @Param('userId') userId: string) {
     const currentUserId = req.user.sub || req.user.id;
-    if (currentUserId !== userId && req.user.role !== 'admin' && req.user.role !== 'staff') {
+    // Solo el dueño o un admin: el staff valida entradas en la puerta, no necesita listar las de cualquier persona.
+    if (currentUserId !== userId && req.user.role !== UserRole.ADMIN) {
       throw new ForbiddenException('Acceso denegado: No posee permisos para consultar entradas de otro usuario');
     }
     return this.ticketsService.findByUserId(userId);

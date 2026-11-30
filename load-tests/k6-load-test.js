@@ -42,6 +42,9 @@ export function setup() {
       venue: 'Online',
       city: 'Online',
       capacity: 100000,
+      // Cada usuario virtual compra en loop durante 5 minutos: el organizador sube el límite por persona
+      // para este evento de carga (por defecto son 10).
+      maxTicketsPerUser: 1000,
       ticketTypes: [{ name: 'General', price: 1000, totalQuantity: 100000 }],
     }),
     {

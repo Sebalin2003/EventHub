@@ -2,8 +2,12 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { EventsService } from '../events/events.service.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, type EntityManager } from 'typeorm';
 import { Ticket, TicketStatus } from './entities/ticket.entity.js';
@@ -16,9 +20,13 @@ export type CheckInResult = 'ENTRADA_VALIDA' | 'ENTRADA_YA_UTILIZADA' | 'ENTRADA
 
 @Injectable()
 export class TicketsService {
+  private readonly logger = new Logger(TicketsService.name);
+
   constructor(
     @InjectRepository(Ticket)
     private readonly ticketsRepository: Repository<Ticket>,
+    @Optional() private readonly eventsService?: EventsService,
+    @Optional() private readonly inventory?: InventoryService,
   ) {}
 
   async emit(
@@ -94,8 +102,19 @@ export class TicketsService {
       throw new ConflictException('Transición inválida: No se puede cancelar un ticket que ya fue utilizado');
     }
 
+    if (ticket.status === TicketStatus.CANCELLED) return ticket;
+
     ticket.status = TicketStatus.CANCELLED;
-    return this.ticketsRepository.save(ticket);
+    const saved = await this.ticketsRepository.save(ticket);
+    // El lugar vuelve a la venta (antes quedaba perdido). El dinero se devuelve por orden con PATCH /orders/:id/refund,
+    // que ya no vuelve a descontar las entradas canceladas acá.
+    try {
+      await this.eventsService?.releaseSale(ticket.eventId, ticket.ticketType ?? '', 1);
+      await this.inventory?.restock(ticket.eventId, 1);
+    } catch (error) {
+      this.logger.error(`Entrada ${ticket.id} cancelada, pero no se pudo devolver el cupo: ${(error as Error).message}`);
+    }
+    return saved;
   }
 
   async useTicket(id: string): Promise<Ticket> {

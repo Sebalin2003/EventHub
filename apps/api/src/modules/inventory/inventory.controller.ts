@@ -30,7 +30,13 @@ export class InventoryController {
     return this.inventory.releaseHold(eventId, holdId, req.user.sub);
   }
 
+  /**
+   * Confirmar una reserva descuenta cupo de forma permanente. Los compradores lo hacen solo al pagar
+   * una orden (OrdersService); expuesto a cualquier usuario permitía agotar un evento sin pagar.
+   * Queda para diagnóstico del administrador.
+   */
   @Post(':eventId/holds/:holdId/commit')
+  @Roles(UserRole.ADMIN)
   commitHold(
     @Param('eventId') eventId: string,
     @Param('holdId') holdId: string,

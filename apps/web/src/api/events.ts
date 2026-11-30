@@ -36,6 +36,7 @@ export type ApiEvent = {
   city?: string | null
   capacity: number
   registered?: number
+  maxTicketsPerUser?: number
   status: 'draft' | 'published' | 'cancelled' | 'completed'
   organizerId?: string
   organizerName?: string | null
@@ -105,7 +106,8 @@ export function mapApiEvent(raw: ApiEvent): Event {
     imageUrl: raw.imageUrl ?? undefined,
     ticketTypes,
     saleCutoffDate: raw.date.slice(0, 10),
-    maxTicketsPerUser: 4,
+    // El límite lo hace cumplir el backend: la web muestra el mismo valor.
+    maxTicketsPerUser: raw.maxTicketsPerUser ?? 10,
     cancellationPolicy: 'Reembolso completo hasta 7 días antes del evento.',
     featured: raw.featured ?? false,
     checkIns: 0,
@@ -142,6 +144,7 @@ export function toApiEvent(ev: Event) {
     location: [ev.address, ev.city].filter(Boolean).join(', ') || null,
     city: ev.city || null,
     capacity: ev.capacity,
+    maxTicketsPerUser: ev.maxTicketsPerUser,
     imageUrl: ev.imageUrl ?? null,
     ticketTypes: ev.ticketTypes.map(ticket => ({
       id: ticket.id,

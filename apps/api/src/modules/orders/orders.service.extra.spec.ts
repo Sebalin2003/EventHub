@@ -424,7 +424,10 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
     beforeEach(() => {
       eventsService.releaseSale = vi.fn(async () => undefined);
       inventory.restock = vi.fn(async () => undefined);
-      tickets.findByOrder = vi.fn(async () => [{ id: 't-1', status: 'ISSUED' }]);
+      tickets.findByOrder = vi.fn(async () => [
+        { id: 't-1', eventId: 'evt-1', status: 'ISSUED' },
+        { id: 't-2', eventId: 'evt-1', status: 'ISSUED' },
+      ]);
       tickets.cancelByOrder = vi.fn(async () => 2);
       service = new OrdersService(orderRepo, rabbitClient, eventDao, eventsService, inventory, payments, tickets);
     });
@@ -438,6 +441,35 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
       expect(tickets.cancelByOrder).toHaveBeenCalledWith('ord-1');
       expect(eventsService.releaseSale).toHaveBeenCalledWith('evt-1', 'tt-1', 2);
       expect(inventory.restock).toHaveBeenCalledWith('evt-1', 2);
+    });
+
+    it('no vuelve a devolver el cupo de una entrada que el comprador ya liberó', async () => {
+      orderRepo.findOne.mockResolvedValue(paidOrder());
+      tickets.findByOrder.mockResolvedValue([
+        { id: 't-1', eventId: 'evt-1', status: 'ISSUED' },
+        { id: 't-2', eventId: 'evt-1', status: 'CANCELLED' },
+      ]);
+
+      await service.refundOrder('ord-1', { sub: 'admin-1', role: 'admin' });
+      expect(eventsService.releaseSale).toHaveBeenCalledWith('evt-1', 'tt-1', 1);
+      expect(inventory.restock).toHaveBeenCalledWith('evt-1', 1);
+    });
+
+    it('una orden pagada con Mercado Pago devuelve el dinero; si MP falla, la orden sigue pagada (503)', async () => {
+      payments.refundMercadoPagoPayment = vi.fn(async () => undefined);
+      orderRepo.findOne.mockResolvedValue(Object.assign(paidOrder(), { mpPaymentId: '9001' }));
+
+      const refunded = await service.refundOrder('ord-1', { sub: 'admin-1', role: 'admin' });
+      expect(refunded.status).toBe(OrderStatus.REFUNDED);
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
+
+      orderRepo.save.mockClear();
+      tickets.cancelByOrder.mockClear();
+      payments.refundMercadoPagoPayment.mockRejectedValueOnce(new Error('MP caído'));
+      orderRepo.findOne.mockResolvedValue(Object.assign(paidOrder(), { mpPaymentId: '9002' }));
+      await expect(service.refundOrder('ord-1', { sub: 'admin-1', role: 'admin' })).rejects.toThrow(ServiceUnavailableException);
+      expect(orderRepo.save).not.toHaveBeenCalled();
+      expect(tickets.cancelByOrder).not.toHaveBeenCalled();
     });
 
     it('el organizador dueño del evento puede reembolsar', async () => {

@@ -23,12 +23,16 @@ import { OutboxService } from '../../common/broker/outbox.service.js';
 const GEOCODING_TIMEOUT_MS = 3000;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export type EventCancellationResult = { cancelledOrders: number; refundedOrders: number; failedOrders: number };
+export type EventCancellationHandler = (eventId: string) => Promise<EventCancellationResult>;
+
 @Injectable()
 export class EventsService implements OnModuleInit {
   private readonly logger = new Logger(EventsService.name);
 
   private readonly userRepository?: Repository<User>;
   private readonly client?: ClientProxy;
+  private readonly cancellationHandlers: EventCancellationHandler[] = [];
 
   constructor(
     private readonly eventDao: EventDao,
@@ -164,13 +168,31 @@ export class EventsService implements OnModuleInit {
     return saved;
   }
 
+  /**
+   * Observer: otros módulos (órdenes) se suscriben a la cancelación de un evento sin que eventos
+   * dependa de ellos. Así no se crea un ciclo de módulos EventsModule ↔ OrdersModule.
+   */
+  onEventCancelled(handler: EventCancellationHandler) {
+    this.cancellationHandlers.push(handler);
+  }
+
   async cancelOwned(organizerId: string, eventId: string) {
     const event = await this.owned(eventId, organizerId);
     if (event.status === EventStatus.CANCELLED || event.status === EventStatus.COMPLETED) {
       throw new ConflictException(`Event is already ${event.status}`);
     }
     event.status = EventStatus.CANCELLED;
-    return this.eventDao.save(event);
+    const saved = await this.eventDao.save(event);
+
+    // Antes solo cambiaba el estado: las órdenes pagadas no se reembolsaban y las entradas seguían valiendo.
+    const sales = { cancelledOrders: 0, refundedOrders: 0, failedOrders: 0 };
+    for (const handler of this.cancellationHandlers) {
+      const result = await handler(saved.id);
+      sales.cancelledOrders += result.cancelledOrders;
+      sales.refundedOrders += result.refundedOrders;
+      sales.failedOrders += result.failedOrders;
+    }
+    return Object.assign(saved, { sales });
   }
 
   // Registra entradas vendidas en el tipo de entrada y en el contador del evento de forma atómica.
@@ -250,6 +272,9 @@ export class EventsService implements OnModuleInit {
       event.duration = this.durationFrom(event);
     }
     if (ticketTypes) event.ticketTypes = this.mergeTicketTypes(event, ticketTypes);
+    if (event.capacity < (event.registered ?? 0)) {
+      throw new BadRequestException(`capacity cannot be lower than tickets already sold (${event.registered})`);
+    }
     if (locationChanged) Object.assign(event, await this.geocode(event.location));
   }
 
@@ -261,6 +286,15 @@ export class EventsService implements OnModuleInit {
 
   // Conserva lo vendido de cada tipo existente: el cliente no puede modificar "sold".
   private mergeTicketTypes(event: Event, incoming: TicketTypeDto[]): EventTicketType[] {
+    // La lista enviada reemplaza a la anterior: un tipo con ventas no puede desaparecer
+    // (las entradas emitidas quedarían apuntando a un tipo inexistente y los reportes no cerrarían).
+    for (const current of event.ticketTypes ?? []) {
+      if ((current.sold ?? 0) > 0 && !incoming.some(ticket => ticket.id === current.id)) {
+        throw new ConflictException(
+          `Ticket type "${current.name}" cannot be removed: it already has ${current.sold} tickets sold`,
+        );
+      }
+    }
     return incoming.map(ticket => {
       const existing = event.ticketTypes?.find(current => current.id === ticket.id);
       const sold = existing?.sold ?? 0;

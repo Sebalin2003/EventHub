@@ -17,13 +17,13 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
-import { DataSource, Repository, type EntityManager } from 'typeorm';
+import { DataSource, In, Repository, type EntityManager } from 'typeorm';
 import { ClientProxy } from '@nestjs/microservices';
 import { Order, OrderStatus } from './entities/order.entity.js';
 import { OrderItem } from './entities/order-item.entity.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { EventDao } from '../events/event.dao.js';
-import { EventsService } from '../events/events.service.js';
+import { EventsService, type EventCancellationResult } from '../events/events.service.js';
 import { EventStatus } from '../events/entities/event.entity.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
@@ -38,6 +38,13 @@ export type Actor = { sub: string; role?: string };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Cupo que se vuelve a tomar cuando el pago de Mercado Pago llega con la reserva vencida: se confirma enseguida.
 const LATE_PAYMENT_HOLD_MS = 60 * 1000;
+const EVENT_CLOSED_LABEL: Partial<Record<EventStatus, string>> = {
+  [EventStatus.CANCELLED]: 'fue cancelado',
+  [EventStatus.COMPLETED]: 'ya finalizó',
+  [EventStatus.DRAFT]: 'no está publicado',
+};
+// Igual al default de la columna events.maxTicketsPerUser.
+const DEFAULT_MAX_TICKETS_PER_USER = 10;
 const ORDER_STATUS_LABEL: Partial<Record<OrderStatus, string>> = {
   [OrderStatus.CANCELLED]: 'cancelada',
   [OrderStatus.REFUNDED]: 'reembolsada',
@@ -158,8 +165,12 @@ export class OrdersService {
     // Si eventDao e inventory están disponibles, usamos la lógica de validación de eventos y stock
     if (this.eventDao && this.inventory) {
       const lines = new Map<string, OrderItem>();
+      const perEventLimit = new Map<string, { title: string; max: number }>();
       for (const itemDto of createOrderDto.items) {
         const event = await this.eventDao.findOne(itemDto.eventId);
+        if (event) {
+          perEventLimit.set(event.id, { title: event.title, max: event.maxTicketsPerUser ?? DEFAULT_MAX_TICKETS_PER_USER });
+        }
         if (!event || event.status !== EventStatus.PUBLISHED) {
           throw new BadRequestException(`Event "${event?.title || itemDto.eventId}" is not on sale`);
         }
@@ -188,6 +199,7 @@ export class OrdersService {
         lines.set(key, item);
       }
       items = [...lines.values()];
+      await this.assertTicketsPerUserLimit(userId, items, perEventLimit);
 
       try {
         for (const item of items) {
@@ -268,6 +280,26 @@ export class OrdersService {
   async pay(orderId: string, buyer: Buyer, card?: string) {
     const userId = buyer.sub;
 
+    // Si la orden no se puede cobrar (reserva vencida, evento cancelado o terminado) se cancela y el error
+    // se lanza DESPUÉS de confirmar la transacción: lanzarlo adentro revertía la cancelación.
+    let rejection: HttpException | undefined;
+    const rejectIfNotPayable = async (candidate: Order, manager?: EntityManager): Promise<boolean> => {
+      if (this.inventory && candidate.holds && candidate.holds.length > 0) {
+        if (candidate.holds.some(hold => !this.inventory!.isHoldActive(hold.holdId, userId))) {
+          await this.cancelPending(candidate, manager);
+          rejection = new GoneException('Reservation expired; the order was cancelled');
+          return true;
+        }
+      }
+      const closed = await this.saleClosedReason(candidate);
+      if (closed) {
+        await this.cancelPending(candidate, manager);
+        rejection = new ConflictException(`${closed} La orden fue cancelada y no se cobró.`);
+        return true;
+      }
+      return false;
+    };
+
     // Fase 1: Bloquear la orden con FOR UPDATE antes de cobrar para evitar doble cobro concurrente.
     let order: Order;
     if (this.dataSource) {
@@ -292,12 +324,7 @@ export class OrdersService {
 
         locked.items = await manager.getRepository(OrderItem).find({ where: { orderId } });
 
-        if (this.inventory && locked.holds && locked.holds.length > 0) {
-          if (locked.holds.some(hold => !this.inventory!.isHoldActive(hold.holdId, userId))) {
-            await this.cancelPending(locked, manager);
-            throw new GoneException('Reservation expired; the order was cancelled');
-          }
-        }
+        if (await rejectIfNotPayable(locked, manager)) return locked;
 
         locked.startProcessing();
         return manager.getRepository(Order).save(locked);
@@ -308,13 +335,9 @@ export class OrdersService {
       if (order.status !== OrderStatus.PENDING) {
         throw new ConflictException(`Order is already ${order.status}`);
       }
-      if (this.inventory && order.holds && order.holds.length > 0) {
-        if (order.holds.some(hold => !this.inventory!.isHoldActive(hold.holdId, userId))) {
-          await this.cancelPending(order);
-          throw new GoneException('Reservation expired; the order was cancelled');
-        }
-      }
+      await rejectIfNotPayable(order);
     }
+    if (rejection) throw rejection;
 
     // Fase 2: Cobrar en la pasarela externa con la orden ya bloqueada en PROCESSING.
     if (this.payments && card) {
@@ -594,6 +617,14 @@ export class OrdersService {
       if (manager) {
         order.items = await manager.getRepository(OrderItem).find({ where: { orderId } });
       }
+      // El pago llegó con el evento cancelado o terminado: no se emiten entradas y se devuelve.
+      const closed = await this.saleClosedReason(order);
+      if (closed) {
+        await this.releaseHolds(order.holds, order.userId);
+        order.cancel();
+        await (manager ? manager.getRepository(Order) : this.orderRepo).save(order);
+        return { kind: 'refund', reason: `${closed} La orden fue cancelada.` };
+      }
       if (!(await this.reserveForLatePayment(order, buyer.sub))) {
         order.cancel();
         await (manager ? manager.getRepository(Order) : this.orderRepo).save(order);
@@ -741,6 +772,16 @@ export class OrdersService {
    * Cancela las entradas sin usar y devuelve el cupo dentro de la misma transacción ACID + Outbox.
    */
   async refundOrder(id: string, actor: Actor, expectedVersion?: string): Promise<Order> {
+    return this.performRefund(id, actor, expectedVersion);
+  }
+
+  /**
+   * `actor` null = reembolso del sistema (cancelación del evento): no se verifica quién lo pide.
+   * Si la orden se pagó con Mercado Pago, el dinero se devuelve ANTES de confirmar el cambio:
+   * si Mercado Pago falla, la transacción se revierte y la orden sigue pagada (antes se marcaba
+   * reembolsada sin devolver nada).
+   */
+  private async performRefund(id: string, actor: Actor | null, expectedVersion?: string): Promise<Order> {
     return this.runInTransaction(async manager => {
       const repo = manager ? manager.getRepository(Order) : this.orderRepo;
       const order = manager
@@ -752,7 +793,7 @@ export class OrdersService {
         order.items = await manager.getRepository(OrderItem).find({ where: { orderId: id } });
       }
 
-      if (actor.role !== UserRole.ADMIN) {
+      if (actor && actor.role !== UserRole.ADMIN) {
         const events = actor.role === UserRole.ORGANIZER && this.eventDao
           ? await Promise.all((order.items ?? []).map(item => this.eventDao!.findOne(item.eventId)))
           : [];
@@ -772,31 +813,157 @@ export class OrdersService {
       }
 
       order.refund(); // State: solo PAID -> REFUNDED; cualquier otra transición responde 409.
+      if (order.mpPaymentId) {
+        try {
+          await (this.payments as PaymentsService).refundMercadoPagoPayment(order.mpPaymentId);
+        } catch (error) {
+          this.logger.error(`Reembolso de la orden ${order.id}: Mercado Pago no devolvió el pago: ${(error as Error).message}`);
+          throw new ServiceUnavailableException(
+            'Mercado Pago no pudo devolver el pago. La orden sigue pagada; reintentá en unos minutos.',
+          );
+        }
+      }
       const saved = await repo.save(order);
 
+      // Se devuelve el cupo de las entradas que seguían activas: las que el comprador ya liberó
+      // (PATCH /tickets/:id/cancel) devolvieron su lugar en ese momento y no se descuentan dos veces.
+      const stillActive = issued.filter(ticket => ticket.status !== TicketStatus.CANCELLED);
       if (this.tickets) await this.tickets.cancelByOrder(order.id, ...(manager ? [manager] : []));
       for (const item of order.items ?? []) {
+        const quantity = issued.length > 0
+          ? Math.min(
+              item.quantity,
+              stillActive.filter(ticket =>
+                ticket.eventId === item.eventId &&
+                (!ticket.ticketType || !item.ticketType || ticket.ticketType === item.ticketType),
+              ).length,
+            )
+          : item.quantity;
+        if (quantity <= 0) continue;
         if (this.eventsService) {
           await this.eventsService.releaseSale(
             item.eventId,
             item.ticketTypeId ?? '',
-            item.quantity,
+            quantity,
             ...(manager ? [manager] : []),
           );
         }
-        if (this.inventory) await this.inventory.restock(item.eventId, item.quantity);
+        if (this.inventory) await this.inventory.restock(item.eventId, quantity);
       }
 
       await this.publish('order.refunded', {
         orderId: order.id,
         userId: order.userId,
         total: Number(order.total),
-        refundedBy: actor.sub,
+        refundedBy: actor?.sub ?? 'system:event-cancelled',
       }, manager);
 
-      this.logger.log(`Order refunded: ${order.id} by ${actor.role}`);
+      this.logger.log(`Order refunded: ${order.id} by ${actor?.role ?? 'system (event cancelled)'}`);
       return saved;
     });
+  }
+
+  /** Se suscribe a la cancelación de eventos (Observer en EventsService). */
+  onModuleInit() {
+    this.eventsService?.onEventCancelled?.(eventId => this.handleEventCancelled(eventId));
+  }
+
+  /**
+   * Evento cancelado por su organizador: se cancelan las órdenes pendientes (liberan el cupo, no se cobró nada)
+   * y se reembolsan las pagadas (devuelve el pago en Mercado Pago y cancela las entradas).
+   * Un fallo en una orden no frena las demás: queda contado en `failedOrders` y se puede reintentar
+   * con PATCH /orders/:id/refund.
+   */
+  async handleEventCancelled(eventId: string): Promise<EventCancellationResult> {
+    const result: EventCancellationResult = { cancelledOrders: 0, refundedOrders: 0, failedOrders: 0 };
+    const affected = await this.orderRepo
+      .createQueryBuilder('order')
+      .innerJoin('order.items', 'item', 'item.eventId = :eventId', { eventId })
+      .where('order.status IN (:...statuses)', { statuses: [OrderStatus.PENDING, OrderStatus.PAID] })
+      .getMany();
+
+    for (const order of affected) {
+      try {
+        if (order.status === OrderStatus.PENDING) {
+          await this.runInTransaction(async manager => {
+            const locked = await this.lockOrderForUpdate(order.id, manager);
+            if (locked.status === OrderStatus.PENDING) await this.cancelPending(locked, manager);
+          });
+          result.cancelledOrders += 1;
+        } else {
+          await this.performRefund(order.id, null);
+          result.refundedOrders += 1;
+        }
+      } catch (error) {
+        result.failedOrders += 1;
+        this.logger.error(`Evento ${eventId} cancelado: no se pudo cerrar la orden ${order.id}: ${(error as Error).message}`);
+      }
+    }
+    this.logger.log(
+      `Evento ${eventId} cancelado: ${result.cancelledOrders} órdenes pendientes canceladas, ${result.refundedOrders} reembolsadas, ${result.failedOrders} con error`,
+    );
+    return result;
+  }
+
+  /** Motivo por el que una orden ya no se puede cobrar (evento cancelado, despublicado o terminado), o null. */
+  private async saleClosedReason(order: Order): Promise<string | null> {
+    if (!this.eventDao) return null;
+    for (const eventId of new Set((order.items ?? []).map(item => item.eventId))) {
+      let event: Awaited<ReturnType<EventDao['findOne']>> | undefined;
+      try {
+        event = await this.eventDao.findOne(eventId);
+      } catch (error) {
+        if (!(error instanceof NotFoundException)) throw error;
+      }
+      if (!event) return 'El evento de la orden ya no existe.';
+      if (event.status && event.status !== EventStatus.PUBLISHED) {
+        return `El evento "${event.title}" ${EVENT_CLOSED_LABEL[event.status] ?? 'ya no está a la venta'}.`;
+      }
+      const end = event.endDate ?? event.date;
+      if (end && new Date(end).getTime() <= Date.now()) return `El evento "${event.title}" ya terminó.`;
+    }
+    return null;
+  }
+
+  /**
+   * Límite de entradas por cuenta y evento (events.maxTicketsPerUser). Cuenta las entradas vigentes y las
+   * de órdenes pendientes con reserva activa (las abandonadas no bloquean al comprador).
+   * Antes solo lo mostraba la web: una cuenta podía comprar sin límite por la API.
+   */
+  private async assertTicketsPerUserLimit(
+    userId: string,
+    items: OrderItem[],
+    limits: Map<string, { title: string; max: number }>,
+  ) {
+    const requested = new Map<string, number>();
+    for (const item of items) requested.set(item.eventId, (requested.get(item.eventId) ?? 0) + item.quantity);
+
+    const tickets = this.tickets && typeof this.tickets.findByUserId === 'function'
+      ? (await this.tickets.findByUserId(userId)) ?? []
+      : [];
+    const pending = ((await this.orderRepo.find({
+      where: { userId, status: In([OrderStatus.PENDING, OrderStatus.PROCESSING]) },
+      relations: { items: true },
+    })) ?? []).filter(order =>
+      order.status === OrderStatus.PROCESSING ||
+      !this.inventory ||
+      (order.holds ?? []).some(hold => this.inventory!.isHoldActive(hold.holdId, userId)),
+    );
+
+    for (const [eventId, quantity] of requested) {
+      const limit = limits.get(eventId);
+      if (!limit) continue;
+      const owned = tickets.filter(ticket => ticket.eventId === eventId && ticket.status !== TicketStatus.CANCELLED).length;
+      const reserved = pending
+        .flatMap(order => order.items ?? [])
+        .filter(item => item.eventId === eventId)
+        .reduce((sum, item) => sum + item.quantity, 0);
+      if (owned + reserved + quantity > limit.max) {
+        throw new ConflictException(
+          `Máximo ${limit.max} entradas por persona para "${limit.title}" (ya tenés ${owned + reserved}).`,
+        );
+      }
+    }
   }
 
   private async cancelPending(order: Order, manager?: EntityManager) {

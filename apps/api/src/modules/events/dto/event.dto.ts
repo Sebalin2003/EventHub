@@ -9,6 +9,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -85,6 +86,13 @@ export class CreateEventDto {
   @Min(1)
   capacity: number;
 
+  // Entradas por cuenta para el evento (por defecto 10); lo hace cumplir el backend al crear órdenes.
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  maxTicketsPerUser?: number;
+
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
@@ -143,6 +151,12 @@ export class UpdateEventDto {
   @IsInt()
   @Min(1)
   capacity?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  maxTicketsPerUser?: number;
 
   @IsOptional()
   @IsArray()
