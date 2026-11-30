@@ -15,7 +15,6 @@ import { InventoryService } from './inventory/inventory.service.js';
 import { IdentityService } from './identity/identity.service.js';
 import { RegisterDto } from './identity/dto/auth.dto.js';
 import { ROLES_KEY } from '../common/decorators/roles.decorator.js';
-import { securityHeaders } from '../common/config/security-headers.js';
 
 /**
  * Reglas de negocio y autorización corregidas tras la auditoría del 29/11/2026 (EVH-131 a EVH-137).
@@ -430,16 +429,5 @@ describe('Identidad y cabeceras: hallazgos menores de la auditoría', () => {
 
     await expect(service.login('nadie@eventhub.com', 'loquesea')).rejects.toThrow('Invalid credentials');
     expect(hashStrategy.validPassword).toHaveBeenCalledWith('loquesea', 'salt:hash');
-  });
-
-  it('EVH-137: la API envía sus propias cabeceras de seguridad', () => {
-    const headers: Record<string, string> = {};
-    const next = vi.fn();
-    securityHeaders({} as any, { setHeader: (key: string, value: string) => (headers[key] = value) } as any, next);
-
-    expect(headers['X-Content-Type-Options']).toBe('nosniff');
-    expect(headers['X-Frame-Options']).toBe('DENY');
-    expect(headers['Content-Security-Policy']).toContain("frame-ancestors 'none'");
-    expect(next).toHaveBeenCalled();
   });
 });

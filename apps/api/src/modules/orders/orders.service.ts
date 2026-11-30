@@ -285,8 +285,8 @@ export class OrdersService {
   async pay(orderId: string, buyer: Buyer, card?: string) {
     const userId = buyer.sub;
 
-    // Si la orden no se puede cobrar (reserva vencida, evento cancelado o terminado) se cancela y el error
-    // se lanza DESPUÉS de confirmar la transacción: lanzarlo adentro revertía la cancelación.
+    // Si la reserva venció, la orden se cancela y el error se lanza DESPUÉS de confirmar la transacción:
+    // lanzarlo adentro revertía la cancelación. (Solo mira memoria: no pide otra conexión a la base.)
     let rejection: HttpException | undefined;
     const rejectIfNotPayable = async (candidate: Order, manager?: EntityManager): Promise<boolean> => {
       if (this.inventory && candidate.holds && candidate.holds.length > 0) {
@@ -295,12 +295,6 @@ export class OrdersService {
           rejection = new GoneException('Reservation expired; the order was cancelled');
           return true;
         }
-      }
-      const closed = await this.saleClosedReason(candidate);
-      if (closed) {
-        await this.cancelPending(candidate, manager);
-        rejection = new ConflictException(`${closed} La orden fue cancelada y no se cobró.`);
-        return true;
       }
       return false;
     };
@@ -343,6 +337,16 @@ export class OrdersService {
       await rejectIfNotPayable(order);
     }
     if (rejection) throw rejection;
+
+    // Fase 1b: ¿el evento sigue a la venta? Se consulta FUERA de la transacción de bloqueo. Adentro pedía una
+    // segunda conexión al pool mientras retenía la primera: con muchos pagos simultáneos (k6, 50 usuarios)
+    // todas las conexiones quedaban tomadas esperando otra y la API se congelaba. La orden ya está en
+    // PROCESSING, así que ningún otro pago puede tomarla mientras tanto.
+    const closed = await this.saleClosedReason(order);
+    if (closed) {
+      await this.cancelPending(order);
+      throw new ConflictException(`${closed} La orden fue cancelada y no se cobró.`);
+    }
 
     // Fase 2: Cobrar en la pasarela externa con la orden ya bloqueada en PROCESSING.
     if (this.payments && card) {
@@ -427,12 +431,19 @@ export class OrdersService {
    */
   private async finalizePaidOrder(order: Order, buyer: Buyer, outerManager?: EntityManager) {
     const userId = buyer.sub;
-    const work = async (manager?: EntityManager) => {
-      if (this.inventory && order.holds) {
-        for (const hold of order.holds) {
-          await this.inventory.commitHold(hold.eventId, hold.holdId, userId);
-        }
+    // El inventario usa sus propias conexiones (no participa de la transacción). Confirmar las reservas
+    // ADENTRO de la transacción pedía una segunda conexión con la primera tomada (riesgo de agotar el pool
+    // bajo carga). Sin transacción externa se confirman antes y, si la transacción falla, se repone el cupo.
+    const committed: Array<{ eventId: string; quantity: number }> = [];
+    const commitHolds = async () => {
+      if (!this.inventory || !order.holds) return;
+      for (const hold of order.holds) {
+        const result = await this.inventory.commitHold(hold.eventId, hold.holdId, userId);
+        committed.push({ eventId: hold.eventId, quantity: Number(result?.quantity ?? 0) });
       }
+    };
+    const work = async (manager?: EntityManager) => {
+      if (outerManager) await commitHolds();
 
       order.pay();
       const repo = manager ? manager.getRepository(Order) : this.orderRepo;
@@ -470,7 +481,24 @@ export class OrdersService {
 
       return tickets;
     };
-    const result = outerManager ? await work(outerManager) : await this.runInTransaction(work);
+    let result: any[];
+    if (outerManager) {
+      result = await work(outerManager);
+    } else {
+      await commitHolds();
+      try {
+        result = await this.runInTransaction(work);
+      } catch (error) {
+        // Compensación: la venta no se registró, el cupo confirmado vuelve al inventario.
+        for (const hold of committed) {
+          if (hold.quantity <= 0) continue;
+          await this.inventory?.restock(hold.eventId, hold.quantity).catch(restockError =>
+            this.logger.error(`Orden ${order.id}: no se pudo reponer el cupo tras un fallo: ${(restockError as Error).message}`),
+          );
+        }
+        throw error;
+      }
+    }
 
     this.logger.log(`Order paid: ${order.id} (${result.length} tickets)`);
     return { ...order, tickets: result };
