@@ -15,6 +15,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { UserRole } from '../identity/entities/user.entity.js';
 import { EventDao } from '../events/event.dao.js';
+import { EventStatus } from '../events/entities/event.entity.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 
 // El evento es obligatorio: sin él, un organizador podía validar entradas de eventos ajenos.
@@ -43,6 +44,10 @@ export class CheckInController {
     const event = await this.events.findOne(body.eventId);
     if (req.user.role === UserRole.ORGANIZER && event.organizerId !== req.user.sub) {
       throw new ForbiddenException('Not your event');
+    }
+    // Antes se validaban entradas de un evento cancelado (ENTRADA_VALIDA).
+    if (event.status === EventStatus.CANCELLED || event.status === EventStatus.DRAFT) {
+      throw new ConflictException(`El evento no admite ingresos (estado: ${event.status})`);
     }
     const { result, ticket } = await this.tickets.checkIn(ticketId, event.id);
 

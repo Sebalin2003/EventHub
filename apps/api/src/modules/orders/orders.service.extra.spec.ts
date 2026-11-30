@@ -7,6 +7,8 @@ import {
   HttpException,
   NotFoundException,
   PreconditionFailedException,
+  ServiceUnavailableException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service.js';
 import { Order, OrderStatus } from './entities/order.entity.js';
@@ -163,9 +165,6 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
     });
 
     it('libera los holds ya tomados si falla una reserva posterior', async () => {
-      eventDao.findOne
-        .mockResolvedValueOnce(makeEvent())
-        .mockResolvedValueOnce(makeEvent({ id: 'evt-2', ticketTypes: [{ id: 'tt-9', name: 'General', price: 10, totalQuantity: 5, sold: 0 }] }));
       inventory.createHold
         .mockResolvedValueOnce({ id: 'hold-1', expiresAt: '2026-01-01T00:00:00.000Z' })
         .mockRejectedValueOnce(new ConflictException('no stock'));
@@ -174,12 +173,28 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
         service.create('user-1', {
           items: [
             { eventId: 'evt-1', ticketType: 'General', quantity: 1 },
-            { eventId: 'evt-2', ticketType: 'General', quantity: 1 },
+            { eventId: 'evt-1', ticketType: 'VIP', quantity: 1 },
           ],
         } as any),
       ).rejects.toThrow(ConflictException);
 
       expect(inventory.releaseHold).toHaveBeenCalledWith('evt-1', 'hold-1', 'user-1');
+    });
+
+    it('rechaza una orden con entradas de más de un evento (cancelar uno no debe tocar al otro)', async () => {
+      eventDao.findOne
+        .mockResolvedValueOnce(makeEvent())
+        .mockResolvedValueOnce(makeEvent({ id: 'evt-2', ticketTypes: [{ id: 'tt-9', name: 'General', price: 10, totalQuantity: 5, sold: 0 }] }));
+
+      await expect(
+        service.create('user-1', {
+          items: [
+            { eventId: 'evt-1', ticketType: 'General', quantity: 1 },
+            { eventId: 'evt-2', ticketType: 'General', quantity: 1 },
+          ],
+        } as any),
+      ).rejects.toThrow('un mismo evento');
+      expect(inventory.createHold).not.toHaveBeenCalled();
     });
 
     it('no falla si el broker no está disponible al crear la orden', async () => {
@@ -422,7 +437,10 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
     beforeEach(() => {
       eventsService.releaseSale = vi.fn(async () => undefined);
       inventory.restock = vi.fn(async () => undefined);
-      tickets.findByOrder = vi.fn(async () => [{ id: 't-1', status: 'ISSUED' }]);
+      tickets.findByOrder = vi.fn(async () => [
+        { id: 't-1', eventId: 'evt-1', status: 'ISSUED' },
+        { id: 't-2', eventId: 'evt-1', status: 'ISSUED' },
+      ]);
       tickets.cancelByOrder = vi.fn(async () => 2);
       service = new OrdersService(orderRepo, rabbitClient, eventDao, eventsService, inventory, payments, tickets);
     });
@@ -436,6 +454,35 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
       expect(tickets.cancelByOrder).toHaveBeenCalledWith('ord-1');
       expect(eventsService.releaseSale).toHaveBeenCalledWith('evt-1', 'tt-1', 2);
       expect(inventory.restock).toHaveBeenCalledWith('evt-1', 2);
+    });
+
+    it('no vuelve a devolver el cupo de una entrada que el comprador ya liberó', async () => {
+      orderRepo.findOne.mockResolvedValue(paidOrder());
+      tickets.findByOrder.mockResolvedValue([
+        { id: 't-1', eventId: 'evt-1', status: 'ISSUED' },
+        { id: 't-2', eventId: 'evt-1', status: 'CANCELLED' },
+      ]);
+
+      await service.refundOrder('ord-1', { sub: 'admin-1', role: 'admin' });
+      expect(eventsService.releaseSale).toHaveBeenCalledWith('evt-1', 'tt-1', 1);
+      expect(inventory.restock).toHaveBeenCalledWith('evt-1', 1);
+    });
+
+    it('una orden pagada con Mercado Pago devuelve el dinero; si MP falla, la orden sigue pagada (503)', async () => {
+      payments.refundMercadoPagoPayment = vi.fn(async () => undefined);
+      orderRepo.findOne.mockResolvedValue(Object.assign(paidOrder(), { mpPaymentId: '9001' }));
+
+      const refunded = await service.refundOrder('ord-1', { sub: 'admin-1', role: 'admin' });
+      expect(refunded.status).toBe(OrderStatus.REFUNDED);
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
+
+      orderRepo.save.mockClear();
+      tickets.cancelByOrder.mockClear();
+      payments.refundMercadoPagoPayment.mockRejectedValueOnce(new Error('MP caído'));
+      orderRepo.findOne.mockResolvedValue(Object.assign(paidOrder(), { mpPaymentId: '9002' }));
+      await expect(service.refundOrder('ord-1', { sub: 'admin-1', role: 'admin' })).rejects.toThrow(ServiceUnavailableException);
+      expect(orderRepo.save).not.toHaveBeenCalled();
+      expect(tickets.cancelByOrder).not.toHaveBeenCalled();
     });
 
     it('el organizador dueño del evento puede reembolsar', async () => {
@@ -547,63 +594,204 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
       expect(payments.verifyMercadoPagoPayment).not.toHaveBeenCalled();
     });
 
-    it('rechaza confirmar pago si la orden no está pendiente, si externalReference no coincide o si MP no aprobó', async () => {
-      payments.verifyMercadoPagoPayment = vi.fn();
-
-      const cancelled = new Order();
-      cancelled.id = 'ord-c';
-      cancelled.userId = 'user-1';
-      cancelled.status = OrderStatus.CANCELLED;
-      orderRepo.findOne.mockResolvedValueOnce(cancelled);
-      await expect(service.confirmMercadoPagoPayment('ord-c', 'pay-1', buyer)).rejects.toThrow(ConflictException);
-
-      const pending = new Order();
-      pending.id = 'ord-p';
-      pending.userId = 'user-1';
-      pending.status = OrderStatus.PENDING;
-      pending.items = [];
-      orderRepo.findOne.mockResolvedValue(pending);
-
-      payments.verifyMercadoPagoPayment.mockResolvedValueOnce({
-        id: 'pay-1',
-        status: 'approved',
-        statusDetail: 'accredited',
-        externalReference: 'otra-orden',
-        amount: 100,
+    const mpOrder = (overrides: Partial<Order> = {}) =>
+      Object.assign(new Order(), {
+        id: '11111111-2222-4333-8444-555555555555',
+        userId: 'user-1',
+        status: OrderStatus.PENDING,
+        total: 1500,
+        holds: [{ eventId: 'evt-1', holdId: 'h-1', expiresAt: new Date(Date.now() + 60_000).toISOString() }],
+        items: [{ eventId: 'evt-1', ticketType: 'General', ticketTypeId: 'tt-1', quantity: 1 } as any],
+        ...overrides,
       });
-      await expect(service.confirmMercadoPagoPayment('ord-p', 'pay-1', buyer)).rejects.toThrow(ConflictException);
-
-      payments.verifyMercadoPagoPayment.mockResolvedValueOnce({
-        id: 'pay-2',
-        status: 'rejected',
-        statusDetail: 'cc_rejected',
-        externalReference: 'ord-p',
-        amount: 100,
-      });
-      await expect(service.confirmMercadoPagoPayment('ord-p', 'pay-2', buyer)).rejects.toThrow(HttpException);
+    const approved = (orderId: string, overrides: Record<string, unknown> = {}) => ({
+      id: '9001',
+      status: 'approved',
+      statusDetail: 'accredited',
+      externalReference: orderId,
+      amount: 1500,
+      currency: 'ARS',
+      ...overrides,
     });
 
-    it('confirma pago aprobado en Mercado Pago, registra venta y emite tickets', async () => {
-      const pending = new Order();
-      pending.id = 'ord-ok';
-      pending.userId = 'user-1';
-      pending.status = OrderStatus.PENDING;
-      pending.total = 1500;
-      pending.holds = [{ eventId: 'evt-1', holdId: 'h-1', expiresAt: new Date(Date.now() + 60_000).toISOString() }];
-      pending.items = [{ eventId: 'evt-1', ticketType: 'General', ticketTypeId: 'tt-1', quantity: 1 } as any];
-      orderRepo.findOne.mockResolvedValue(pending);
+    beforeEach(() => {
+      payments.verifyMercadoPagoPayment = vi.fn();
+      payments.refundMercadoPagoPayment = vi.fn(async () => undefined);
+      tickets.findByUserId = vi.fn(async () => []);
+    });
 
-      payments.verifyMercadoPagoPayment = vi.fn().mockResolvedValue({
-        id: 'pay-ok',
-        status: 'approved',
-        statusDetail: 'accredited',
-        externalReference: 'ord-ok',
-        amount: 1500,
-      });
+    it('no acepta un pago de otra orden ni un pago sin referencia, y no los devuelve (no son de esta orden)', async () => {
+      const order = mpOrder();
+      orderRepo.findOne.mockResolvedValue(order);
 
-      const res = await service.confirmMercadoPagoPayment('ord-ok', 'pay-ok', buyer);
+      payments.verifyMercadoPagoPayment.mockResolvedValueOnce(approved('otra-orden'));
+      await expect(service.confirmMercadoPagoPayment(order.id, '9001', buyer)).rejects.toThrow('no corresponde a esta orden');
+
+      payments.verifyMercadoPagoPayment.mockResolvedValueOnce(approved(order.id, { externalReference: undefined }));
+      await expect(service.confirmMercadoPagoPayment(order.id, '9002', buyer)).rejects.toThrow(ConflictException);
+
+      expect(payments.refundMercadoPagoPayment).not.toHaveBeenCalled();
+      expect(tickets.emit).not.toHaveBeenCalled();
+      expect(order.status).toBe(OrderStatus.PENDING);
+    });
+
+    it('responde 402 y deja la orden pendiente si Mercado Pago no aprobó el pago', async () => {
+      const order = mpOrder();
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id, { status: 'rejected' }));
+
+      const error = await service.confirmMercadoPagoPayment(order.id, '9001', buyer).catch(e => e);
+      expect(error).toBeInstanceOf(HttpException);
+      expect(error.getStatus()).toBe(402);
+      expect(order.status).toBe(OrderStatus.PENDING);
+      expect(payments.refundMercadoPagoPayment).not.toHaveBeenCalled();
+    });
+
+    it('confirma pago aprobado en Mercado Pago, registra venta, emite tickets y guarda el payment_id', async () => {
+      const order = mpOrder();
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+      const res = await service.confirmMercadoPagoPayment(order.id, '9001', buyer);
       expect(res.status).toBe(OrderStatus.PAID);
       expect(res.tickets).toHaveLength(2);
+      expect(res.mpPaymentId).toBe('9001');
+      expect(inventory.commitHold).toHaveBeenCalledWith('evt-1', 'h-1', 'user-1');
+      // Ya no existe el paso intermedio PROCESSING que podía quedar trabado.
+      expect(orderRepo.save.mock.calls.every(([saved]: any[]) => saved.status !== OrderStatus.PROCESSING)).toBe(true);
+    });
+
+    it.each([
+      ['importe menor ($1 para una orden de $1500)', { amount: 1 }],
+      ['importe mayor', { amount: 1500.01 }],
+      ['otra moneda', { currency: 'USD' }],
+      ['sin moneda', { currency: undefined }],
+    ])('devuelve el pago y no emite entradas si el pago tiene %s', async (_case, overrides) => {
+      const order = mpOrder();
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id, overrides));
+
+      const error = await service.confirmMercadoPagoPayment(order.id, '9001', buyer).catch(e => e);
+      expect(error).toBeInstanceOf(ConflictException);
+      expect(error.message).toContain('importe o la moneda');
+      expect(error.message).toContain('Devolvimos el pago');
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
+      expect(tickets.emit).not.toHaveBeenCalled();
+      expect(order.status).toBe(OrderStatus.PENDING);
+    });
+
+    it('si la reserva venció pero queda cupo, vuelve a reservar y emite las entradas (antes: 404 y orden trabada)', async () => {
+      const order = mpOrder();
+      orderRepo.findOne.mockResolvedValue(order);
+      inventory.isHoldActive.mockReturnValue(false);
+      inventory.createHold.mockResolvedValue({ id: 'h-nuevo', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+      const res = await service.confirmMercadoPagoPayment(order.id, '9001', buyer);
+      expect(res.status).toBe(OrderStatus.PAID);
+      expect(inventory.createHold).toHaveBeenCalledWith('evt-1', 'user-1', 1, 60_000, 'tt-1');
+      expect(inventory.commitHold).toHaveBeenCalledWith('evt-1', 'h-nuevo', 'user-1');
+      expect(payments.refundMercadoPagoPayment).not.toHaveBeenCalled();
+    });
+
+    it('si la reserva venció y ya no hay cupo, cancela la orden y devuelve el pago', async () => {
+      const order = mpOrder();
+      orderRepo.findOne.mockResolvedValue(order);
+      inventory.isHoldActive.mockReturnValue(false);
+      inventory.createHold.mockRejectedValue(new ConflictException('Not enough inventory available'));
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+      const error = await service.confirmMercadoPagoPayment(order.id, '9001', buyer).catch(e => e);
+      expect(error).toBeInstanceOf(ConflictException);
+      expect(error.message).toContain('ya no quedan entradas');
+      expect(order.status).toBe(OrderStatus.CANCELLED);
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
+      expect(tickets.emit).not.toHaveBeenCalled();
+    });
+
+    it('si Mercado Pago no acepta la devolución responde 503 para reintentar (y el reintento vuelve a devolver)', async () => {
+      const order = mpOrder({ status: OrderStatus.CANCELLED });
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+      payments.refundMercadoPagoPayment.mockRejectedValueOnce(new Error('MP caído'));
+
+      const first = await service.confirmMercadoPagoPayment(order.id, '9001', buyer).catch(e => e);
+      expect(first).toBeInstanceOf(ServiceUnavailableException);
+      expect(first.message).toContain('No pudimos devolver el pago');
+
+      const retry = await service.confirmMercadoPagoPayment(order.id, '9001', buyer).catch(e => e);
+      expect(retry).toBeInstanceOf(ConflictException);
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledTimes(2);
+    });
+
+    it('un pago aprobado para una orden cancelada se devuelve', async () => {
+      const order = mpOrder({ status: OrderStatus.CANCELLED });
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+      await expect(service.confirmMercadoPagoPayment(order.id, '9001', buyer)).rejects.toThrow('La orden ya estaba cancelada');
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
+    });
+
+    it('un segundo pago para una orden ya pagada se devuelve; el mismo pago repetido es idempotente', async () => {
+      const order = mpOrder({ status: OrderStatus.PAID, mpPaymentId: '9001' });
+      orderRepo.findOne.mockResolvedValue(order);
+
+      tickets.findByUserId.mockResolvedValue([{ id: 't-1', orderId: order.id }]);
+      const same = await service.confirmMercadoPagoPayment(order.id, '9001', buyer);
+      expect(same.tickets).toHaveLength(1);
+      expect(payments.verifyMercadoPagoPayment).not.toHaveBeenCalled();
+
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id, { id: '9002' }));
+      await expect(service.confirmMercadoPagoPayment(order.id, '9002', buyer)).rejects.toThrow('ya estaba pagada con otro pago');
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9002');
+    });
+
+    it('si falla la emisión de entradas la orden no queda en processing', async () => {
+      const order = mpOrder();
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+      tickets.emit.mockRejectedValueOnce(new Error('falla de base'));
+
+      await expect(service.confirmMercadoPagoPayment(order.id, '9001', buyer)).rejects.toThrow('falla de base');
+      expect(order.status).not.toBe(OrderStatus.PROCESSING);
+      expect(orderRepo.save.mock.calls.every(([saved]: any[]) => saved.status !== OrderStatus.PROCESSING)).toBe(true);
+    });
+
+    describe('webhook de Mercado Pago', () => {
+      it('confirma la orden con los datos del dueño aunque el comprador no vuelva a la web', async () => {
+        const order = mpOrder({ user: { email: 'duenio@eventhub.com.ar' } as any });
+        orderRepo.findOne.mockResolvedValue(order);
+        payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+        await expect(service.handleMercadoPagoNotification('9001')).resolves.toEqual({ processed: true, status: 'paid' });
+        expect(order.status).toBe(OrderStatus.PAID);
+        expect(rabbitClient.emit).toHaveBeenCalledWith('order.paid', expect.objectContaining({ userEmail: 'duenio@eventhub.com.ar' }));
+      });
+
+      it('ignora pagos inexistentes, ajenos a EventHub o no aprobados', async () => {
+        payments.verifyMercadoPagoPayment.mockRejectedValueOnce(new UnprocessableEntityException('no existe'));
+        await expect(service.handleMercadoPagoNotification('1')).resolves.toMatchObject({ processed: false });
+
+        payments.verifyMercadoPagoPayment.mockResolvedValueOnce(approved('no-es-un-uuid'));
+        await expect(service.handleMercadoPagoNotification('2')).resolves.toMatchObject({ processed: false });
+
+        const order = mpOrder();
+        payments.verifyMercadoPagoPayment.mockResolvedValueOnce(approved(order.id, { status: 'in_process' }));
+        await expect(service.handleMercadoPagoNotification('3')).resolves.toEqual({ processed: false, status: 'in_process' });
+        expect(tickets.emit).not.toHaveBeenCalled();
+      });
+
+      it('un rechazo definitivo responde OK (MP no reintenta) y un error transitorio se propaga (MP reintenta)', async () => {
+        const order = mpOrder({ status: OrderStatus.CANCELLED, user: { email: 'x@y.com' } as any });
+        orderRepo.findOne.mockResolvedValue(order);
+        payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+        await expect(service.handleMercadoPagoNotification('9001')).resolves.toEqual({ processed: true, status: 'rejected' });
+
+        payments.refundMercadoPagoPayment.mockRejectedValueOnce(new Error('MP caído'));
+        await expect(service.handleMercadoPagoNotification('9001')).rejects.toThrow(ServiceUnavailableException);
+      });
     });
   });
 });

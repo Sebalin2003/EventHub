@@ -82,6 +82,9 @@ services:
       # la API genera un secreto aleatorio al arrancar (ver apps/api/src/common/config/jwt-secret.ts).
       - JWT_SECRET=${JWT_SECRET:-}
       - MP_ACCESS_TOKEN=${MP_ACCESS_TOKEN:-}
+      - MP_SANDBOX=${MP_SANDBOX:-}
+      - MP_NOTIFICATION_URL=${MP_NOTIFICATION_URL:-}
+      - MP_WEBHOOK_SECRET=${MP_WEBHOOK_SECRET:-}
     ports:
       - '3000:3000'
     depends_on:

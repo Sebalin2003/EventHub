@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { IsBoolean, IsNumber, IsOptional, IsPositive, IsString, Matches } from 'class-validator';
 import * as soap from 'soap';
 
@@ -506,6 +506,34 @@ export class PaymentsService {
     };
   }
 
+
+  /** Moneda en la que EventHub cobra todas las órdenes. */
+  static readonly MERCADO_PAGO_CURRENCY = 'ARS';
+
+  // Mensaje para el comprador: la causa técnica (token faltante o inválido) queda solo en el log.
+  private static readonly MP_UNAVAILABLE =
+    'El pago con Mercado Pago no está disponible en este momento. Podés pagar con tarjeta o intentar más tarde.';
+
+  private mercadoPagoToken(operation: string): string {
+    const token = process.env.MP_ACCESS_TOKEN?.trim();
+    if (!token) {
+      this.logger.warn(`Mercado Pago no configurado (MP_ACCESS_TOKEN vacío) al intentar: ${operation}`);
+      throw new ServiceUnavailableException(PaymentsService.MP_UNAVAILABLE);
+    }
+    return token;
+  }
+
+  /**
+   * Checkout Pro: el link de sandbox solo sirve con credenciales de prueba.
+   * MP_SANDBOX=true|false lo fuerza; si no está definido, se usa sandbox con tokens TEST-.
+   */
+  private useMercadoPagoSandbox(token: string): boolean {
+    const configured = process.env.MP_SANDBOX?.trim().toLowerCase();
+    if (configured === 'true') return true;
+    if (configured === 'false') return false;
+    return token.startsWith('TEST-');
+  }
+
   /** Crea una preferencia de Checkout Pro en Mercado Pago para una orden pendiente. */
   async createMercadoPagoPreference(input: {
     orderId: string;
@@ -513,13 +541,12 @@ export class PaymentsService {
     amount: number;
     payerEmail?: string;
     backUrlBase: string;
-  }): Promise<{ preferenceId: string; initPoint: string; sandboxInitPoint: string }> {
-    const token = process.env.MP_ACCESS_TOKEN?.trim();
-    if (!token) {
-      throw new ServiceUnavailableException('Mercado Pago no está configurado (MP_ACCESS_TOKEN faltante)');
-    }
+  }): Promise<{ preferenceId: string; initPoint: string; sandboxInitPoint: string; checkoutUrl: string }> {
+    const token = this.mercadoPagoToken('crear preferencia');
 
     const base = input.backUrlBase.replace(/\/+$/, '');
+    // Webhook: Mercado Pago avisa los pagos aunque el comprador no vuelva a la web (debe ser https público).
+    const notificationUrl = process.env.MP_NOTIFICATION_URL?.trim();
     const payload: Record<string, unknown> = {
       items: [
         {
@@ -527,7 +554,7 @@ export class PaymentsService {
           title: input.title,
           quantity: 1,
           unit_price: Number(input.amount.toFixed(2)),
-          currency_id: 'ARS',
+          currency_id: PaymentsService.MERCADO_PAGO_CURRENCY,
         },
       ],
       external_reference: input.orderId,
@@ -538,17 +565,24 @@ export class PaymentsService {
       },
       ...(input.payerEmail ? { payer: { email: input.payerEmail } } : {}),
       ...(base.startsWith('https://') ? { auto_return: 'approved' } : {}),
+      ...(notificationUrl?.startsWith('https://') ? { notification_url: notificationUrl } : {}),
     };
 
-    const response = await fetch('https://api.mercadopago.com/checkout/preferences', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(5000),
-    });
+    let response: Response;
+    try {
+      response = await fetch('https://api.mercadopago.com/checkout/preferences', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch (error) {
+      this.logger.warn(`Mercado Pago preference sin respuesta: ${(error as Error).message}`);
+      throw new ServiceUnavailableException(PaymentsService.MP_UNAVAILABLE);
+    }
 
     const data = (await response.json().catch(() => null)) as
       | { id?: string; init_point?: string; sandbox_init_point?: string; message?: string }
@@ -556,15 +590,15 @@ export class PaymentsService {
 
     if (!response.ok || !data?.id || !data?.init_point) {
       this.logger.warn(`Mercado Pago preference error (${response.status}): ${data?.message ?? 'unknown'}`);
-      throw new ServiceUnavailableException(
-        data?.message || 'No se pudo crear la preferencia de pago en Mercado Pago',
-      );
+      throw new ServiceUnavailableException(PaymentsService.MP_UNAVAILABLE);
     }
 
+    const sandboxInitPoint = data.sandbox_init_point ?? data.init_point;
     return {
       preferenceId: data.id,
       initPoint: data.init_point,
-      sandboxInitPoint: data.sandbox_init_point ?? data.init_point,
+      sandboxInitPoint,
+      checkoutUrl: this.useMercadoPagoSandbox(token) ? sandboxInitPoint : data.init_point,
     };
   }
 
@@ -575,19 +609,23 @@ export class PaymentsService {
     statusDetail: string;
     externalReference?: string;
     amount: number;
+    currency?: string;
   }> {
-    const token = process.env.MP_ACCESS_TOKEN?.trim();
-    if (!token) {
-      throw new ServiceUnavailableException('Mercado Pago no está configurado (MP_ACCESS_TOKEN faltante)');
-    }
+    const token = this.mercadoPagoToken('verificar pago');
 
-    const response = await fetch(
-      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(5000),
-      },
-    );
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+    } catch (error) {
+      this.logger.warn(`Mercado Pago verify sin respuesta: ${(error as Error).message}`);
+      throw new ServiceUnavailableException('No se pudo verificar el pago en Mercado Pago. Reintentá en unos minutos.');
+    }
 
     const data = (await response.json().catch(() => null)) as
       | {
@@ -596,23 +634,61 @@ export class PaymentsService {
           status_detail?: string;
           external_reference?: string;
           transaction_amount?: number;
+          currency_id?: string;
           message?: string;
         }
       | null;
 
+    // Un payment_id inexistente o mal formado es un error del cliente: reintentar no lo arregla.
+    if (response.status === 404 || response.status === 400) {
+      throw new UnprocessableEntityException('El pago indicado no existe en Mercado Pago.');
+    }
     if (!response.ok || !data?.status) {
       this.logger.warn(`Mercado Pago verify error (${response.status}): ${data?.message ?? 'unknown'}`);
-      throw new ServiceUnavailableException(
-        data?.message || 'No se pudo verificar el pago en Mercado Pago',
-      );
+      throw new ServiceUnavailableException('No se pudo verificar el pago en Mercado Pago. Reintentá en unos minutos.');
     }
 
     return {
       id: String(data.id ?? paymentId),
       status: data.status,
       statusDetail: data.status_detail ?? '',
-      externalReference: data.external_reference,
+      externalReference: data.external_reference || undefined,
       amount: Number(data.transaction_amount ?? 0),
+      currency: data.currency_id,
     };
+  }
+
+  /**
+   * Devuelve el total de un pago aprobado. Se usa cuando el pago no puede convertirse en entradas
+   * (sin cupo, orden cancelada, importe distinto o pago duplicado): nunca se retiene dinero sin entradas.
+   * La X-Idempotency-Key fija por pago evita devolverlo dos veces si se reintenta.
+   */
+  async refundMercadoPagoPayment(paymentId: string): Promise<void> {
+    const token = this.mercadoPagoToken('devolver pago');
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}/refunds`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': `eventhub-refund-${paymentId}`,
+          },
+          body: JSON.stringify({}),
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+    } catch (error) {
+      throw new ServiceUnavailableException(`Mercado Pago no respondió al devolver el pago: ${(error as Error).message}`);
+    }
+    if (!response.ok) {
+      const data = (await response.json().catch(() => null)) as { message?: string } | null;
+      throw new ServiceUnavailableException(
+        `Mercado Pago rechazó la devolución (${response.status}): ${data?.message ?? 'unknown'}`,
+      );
+    }
+    this.logger.warn(`Pago de Mercado Pago ${paymentId} devuelto al comprador`);
   }
 }

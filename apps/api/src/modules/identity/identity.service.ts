@@ -38,7 +38,9 @@ export class IdentityService {
 
   async login(email: string, password: string) {
     const user = await this.userDao.findByEmail(email.trim().toLowerCase());
-    if (!user || !this.hashStrategy.validPassword(password, user.passwordHash)) {
+    // Si el email no existe igual se calcula un scrypt: la respuesta tarda lo mismo y no revela qué cuentas existen.
+    const valid = this.hashStrategy.validPassword(password, user?.passwordHash ?? this.dummyHash());
+    if (!user || !valid) {
       throw new UnauthorizedException('Invalid credentials');
     }
 
@@ -46,6 +48,13 @@ export class IdentityService {
       accessToken: await this.jwt.signAsync({ sub: user.id, email: user.email, role: user.role }),
       user: this.publicUser(user),
     };
+  }
+
+  private cachedDummyHash?: string;
+
+  private dummyHash(): string {
+    this.cachedDummyHash ??= this.hashStrategy.hashPassword('eventhub-timing-equalizer');
+    return this.cachedDummyHash;
   }
 
   private publicUser(user: User) {

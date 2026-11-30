@@ -6,6 +6,7 @@ import { AppModule } from './app.module.js';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { ProblemDetailsFilter } from './common/filters/problem-details.filter.js';
 import { corsOptions } from './common/config/cors.options.js';
+import { securityHeaders } from './common/config/security-headers.js';
 import {
   NOTIFICATIONS_DLQ,
   NOTIFICATIONS_DLX,
@@ -34,6 +35,7 @@ async function bootstrap() {
       : {},
   );
   app.disable('x-powered-by');
+  app.use(securityHeaders);
   // Detrás de nginx (Docker) o del proxy de la nube, la IP real del cliente llega en X-Forwarded-For.
   // Solo se confía en proxies de red local/privada; sin esto, todos los usuarios compartirían la IP
   // del proxy y los límites por IP (login, registro, IA) serían globales.

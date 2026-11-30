@@ -116,6 +116,16 @@ export class InventoryService implements OnModuleInit, OnModuleDestroy {
       if (userStats.quantity + quantity > maxTicketsPerUser) {
         throw new ConflictException(`User cannot hold more than ${maxTicketsPerUser} tickets simultaneously`);
       }
+      // Tope por evento (events.maxTicketsPerUser): una cuenta no puede retener más cupo del que podría comprar.
+      // Limita el acaparamiento de reservas, tanto sueltas como de órdenes.
+      if (event.maxTicketsPerUser !== undefined && event.maxTicketsPerUser !== null) {
+        const heldForEvent = this.getUserHeldQuantityForEvent(userId, eventId);
+        if (heldForEvent + quantity > event.maxTicketsPerUser) {
+          throw new ConflictException(
+            `User cannot hold more than ${event.maxTicketsPerUser} tickets for this event`,
+          );
+        }
+      }
 
       const available = (await this.storedAvailable(event)) - this.getHeldQuantity(eventId);
       if (quantity > available) {
@@ -219,6 +229,14 @@ export class InventoryService implements OnModuleInit, OnModuleDestroy {
       if (hold.eventId !== eventId) continue;
       if (ticketTypeId !== undefined && hold.ticketTypeId !== ticketTypeId) continue;
       total += hold.quantity;
+    }
+    return total;
+  }
+
+  private getUserHeldQuantityForEvent(userId: string, eventId: string) {
+    let total = 0;
+    for (const hold of this.activeHolds.values()) {
+      if (hold.userId === userId && hold.eventId === eventId) total += hold.quantity;
     }
     return total;
   }
