@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { Event, Order, CheckInRecord, UserProfile } from '../../types'
 import BrandLogo from '../shared/BrandLogo'
 import { scanTicket } from '../../api/checkin'
+import { accessToken } from '../../api/events'
+import { fetchEventAttendees, ticketStatusLabel, type EventAttendeeList } from '../../api/backoffice'
 
 type Props = {
   events: Event[]
@@ -24,11 +26,35 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
   const [scanInput, setScanInput] = useState('')
   const [lastResult, setLastResult] = useState<(CheckInRecord & { flash: boolean }) | null>(null)
 
+  const [attendeeList, setAttendeeList] = useState<EventAttendeeList | null>(null)
+  const [attendeeError, setAttendeeError] = useState('')
+  const [search, setSearch] = useState('')
+
   const published = events.filter(e => e.status === 'publicado')
   const ev = published.find(e => e.id === selectedEventId)
   const allTickets = orders.flatMap(o => o.tickets)
   const eventTickets = allTickets.filter(ticket => ticket.eventId === selectedEventId)
   const checkedInIds = new Set(checkIns.filter(c => c.result === 'ENTRADA_VALIDA').map(c => c.ticketId))
+
+  // Lista de ingreso real (API): incluye compras hechas desde cualquier dispositivo. Sin sesión con la API
+  // (modo demo sin backend) se usan los datos locales.
+  const loadAttendees = useCallback((eventId: string) => {
+    if (!eventId || !accessToken()) return
+    fetchEventAttendees(eventId)
+      .then(list => { setAttendeeList(list); setAttendeeError('') })
+      .catch(() => setAttendeeError('No se pudo cargar la lista de asistentes.'))
+  }, [])
+  useEffect(() => {
+    setAttendeeList(null)
+    setSearch('')
+    if (ev) loadAttendees(ev.apiId ?? ev.id)
+  }, [ev?.id, ev?.apiId, loadAttendees])
+
+  const totalTickets = attendeeList ? attendeeList.total : eventTickets.length
+  const checkedInCount = attendeeList ? attendeeList.checkedIn : checkedInIds.size
+  const term = search.trim().toLowerCase()
+  const visibleAttendees = (attendeeList?.attendees ?? [])
+    .filter(attendee => !term || attendee.holderName.toLowerCase().includes(term) || attendee.code.toLowerCase().includes(term))
 
   async function handleScan(e: React.FormEvent) {
     e.preventDefault()
@@ -37,12 +63,13 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
     try {
       const apiResult = await scanTicket(code, selectedEventId)
       const ticket = allTickets.find(t => t.id === apiResult.ticketId || t.qrCode === code)
+      const attendee = attendeeList?.attendees.find(item => item.ticketId === apiResult.ticketId || item.code === apiResult.code)
       const record: CheckInRecord = {
         id: `ci${Date.now()}`,
         ticketId: apiResult.ticketId,
         eventId: selectedEventId,
-        attendeeName: ticket?.holderName ?? 'Titular de API',
-        ticketType: ticket?.ticketTypeName ?? '—',
+        attendeeName: attendee?.holderName ?? ticket?.holderName ?? 'Titular de API',
+        ticketType: attendee?.ticketType ?? ticket?.ticketTypeName ?? '—',
         checkedInAt: apiResult.scannedAt ?? new Date().toISOString(),
         result: 'ENTRADA_VALIDA',
       }
@@ -64,6 +91,7 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
       setLastResult({ ...record, flash: true })
     }
     setScanInput('')
+    if (ev) loadAttendees(ev.apiId ?? ev.id)
     setTimeout(() => setLastResult(null), 5000)
   }
 
@@ -116,11 +144,11 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
             {/* Stats */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '1.5rem' }}>
               <div style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 'var(--radius)', padding: '1.1rem', textAlign: 'center' }}>
-                <p style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '2.2rem', fontWeight: 700, color: '#7EDEA0', lineHeight: 1 }}>{checkedInIds.size}</p>
+                <p style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '2.2rem', fontWeight: 700, color: '#7EDEA0', lineHeight: 1 }}>{checkedInCount}</p>
                 <p style={{ margin: '0.3rem 0 0', fontFamily: 'var(--font-mono)', fontSize: '0.62rem', color: 'rgba(245,243,238,0.72)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Ingresados</p>
               </div>
               <div style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 'var(--radius)', padding: '1.1rem', textAlign: 'center' }}>
-                <p style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '2.2rem', fontWeight: 700, color: '#F5F3EE', lineHeight: 1 }}>{eventTickets.length}</p>
+                <p style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '2.2rem', fontWeight: 700, color: '#F5F3EE', lineHeight: 1 }}>{totalTickets}</p>
                 <p style={{ margin: '0.3rem 0 0', fontFamily: 'var(--font-mono)', fontSize: '0.62rem', color: 'rgba(245,243,238,0.72)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Total</p>
               </div>
             </div>
@@ -151,6 +179,42 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
                 </button>
               </div>
             </form>
+
+            {/* Lista de ingreso (API) */}
+            {attendeeError && <p role="alert" style={{ margin: '0 0 1rem', color: '#FFB4B4', fontSize: '0.8rem' }}>{attendeeError}</p>}
+            {attendeeList && (
+              <section aria-label="Lista de asistentes" style={{ backgroundColor: 'rgba(0,0,0,0.2)', borderRadius: 'var(--radius)', overflow: 'hidden', marginBottom: '1.25rem' }}>
+                <div style={{ padding: '0.6rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+                  <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: '0.62rem', color: 'rgba(245,243,238,0.72)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>Asistentes ({attendeeList.attendees.length})</p>
+                  <button type="button" onClick={() => ev && loadAttendees(ev.apiId ?? ev.id)} style={{ background: 'none', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 2, padding: '0.2rem 0.55rem', color: 'rgba(245,243,238,0.72)', fontFamily: 'var(--font-mono)', fontSize: '0.62rem', cursor: 'pointer' }}>Actualizar</button>
+                </div>
+                {attendeeList.attendees.length > 0 && (
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar por nombre o código..." aria-label="Buscar asistente"
+                    style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: '0.6rem 1rem', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)', backgroundColor: 'rgba(255,255,255,0.06)', color: '#F5F3EE', fontFamily: 'var(--font-body)', fontSize: '0.82rem', outline: 'none' }} />
+                )}
+                {/* Enfocable para poder desplazar la lista con el teclado (WCAG: scrollable-region-focusable). */}
+                <div role="group" aria-label="Asistentes del evento" tabIndex={0} style={{ maxHeight: 280, overflowY: 'auto' }}>
+                  {attendeeList.attendees.length === 0 ? (
+                    <p style={{ margin: 0, padding: '1rem', fontSize: '0.82rem', color: 'rgba(245,243,238,0.72)', fontStyle: 'italic' }}>Todavía no hay entradas vendidas para este evento.</p>
+                  ) : visibleAttendees.map(attendee => {
+                    const status = ticketStatusLabel(attendee.status)
+                    const usedAt = attendee.scannedAt ? new Date(attendee.scannedAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }) : ''
+                    const badge = status === 'usado'
+                      ? { label: usedAt ? `Ingresó ${usedAt}` : 'Ingresó', color: '#7EDEA0' }
+                      : status === 'cancelado' ? { label: 'Cancelada', color: '#FFB4B4' } : { label: 'Pendiente', color: 'rgba(245,243,238,0.72)' }
+                    return (
+                      <div key={attendee.ticketId} style={{ padding: '0.65rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <p style={{ margin: 0, fontSize: '0.85rem', fontWeight: 600, color: '#F5F3EE' }}>{attendee.holderName}</p>
+                          <p style={{ margin: '0.1rem 0 0', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'rgba(245,243,238,0.72)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attendee.code}{attendee.ticketType ? ` · ${attendee.ticketType}` : ''}</p>
+                        </div>
+                        <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: badge.color }}>{badge.label}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
 
             {/* Recent log */}
             {checkIns.length > 0 && (

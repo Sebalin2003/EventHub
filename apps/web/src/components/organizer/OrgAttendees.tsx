@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Event, Order } from '../../types'
+import { ticketDisplayCode, type Event, type Order } from '../../types'
 
 type Props = { events: Event[]; orders: Order[] }
 
@@ -7,10 +7,11 @@ export default function OrgAttendees({ events, orders }: Props) {
   const [filterEvent, setFilterEvent] = useState('todos')
   const [search, setSearch] = useState('')
 
-  const allTickets = orders.flatMap(o => o.tickets.map(t => ({ ...t, orderStatus: o.status })))
+  const allTickets = orders.flatMap(o => o.tickets.map(t => ({ ...t, orderStatus: o.status, buyerEmail: o.buyerEmail })))
   const filtered = allTickets.filter(t => {
     const matchEvent = filterEvent === 'todos' || t.eventId === filterEvent
-    const matchSearch = t.holderName.toLowerCase().includes(search.toLowerCase()) || t.id.toLowerCase().includes(search.toLowerCase())
+    const term = search.toLowerCase()
+    const matchSearch = t.holderName.toLowerCase().includes(term) || ticketDisplayCode(t).toLowerCase().includes(term) || (t.buyerEmail ?? '').toLowerCase().includes(term)
     return matchEvent && matchSearch
   })
 
@@ -32,7 +33,7 @@ export default function OrgAttendees({ events, orders }: Props) {
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
             <tr style={{ backgroundColor: 'var(--color-secondary)' }}>
-              {['Ticket ID', 'Titular', 'Evento', 'Tipo', 'Estado', 'Usado'].map(h => (
+              {['Código', 'Titular', 'Evento', 'Tipo', 'Estado', 'Ingreso'].map(h => (
                 <th key={h} style={{ padding: '0.75rem 1.25rem', textAlign: 'left', fontFamily: 'var(--font-mono)', fontSize: '0.62rem', fontWeight: 500, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--color-muted-foreground)' }}>{h}</th>
               ))}
             </tr>
@@ -49,12 +50,12 @@ export default function OrgAttendees({ events, orders }: Props) {
               const sm = stMeta[t.status] ?? { bg: '#eee', color: '#333' }
               return (
                 <tr key={t.id} style={{ borderTop: '1px solid var(--color-border)' }}>
-                  <td style={{ padding: '0.85rem 1.25rem' }}><span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', backgroundColor: 'var(--color-secondary)', color: 'var(--color-primary)', padding: '0.2rem 0.5rem', borderRadius: 2 }}>{t.id}</span></td>
-                  <td style={{ padding: '0.85rem 1.25rem', fontSize: '0.85rem', fontWeight: 500 }}>{t.holderName}</td>
+                  <td style={{ padding: '0.85rem 1.25rem' }}><span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', backgroundColor: 'var(--color-secondary)', color: 'var(--color-primary)', padding: '0.2rem 0.5rem', borderRadius: 2 }}>{ticketDisplayCode(t)}</span></td>
+                  <td style={{ padding: '0.85rem 1.25rem', fontSize: '0.85rem', fontWeight: 500 }}>{t.holderName}{t.buyerEmail && <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 400, color: 'var(--color-muted-foreground)' }}>{t.buyerEmail}</span>}</td>
                   <td style={{ padding: '0.85rem 1.25rem', fontSize: '0.82rem', color: 'var(--color-muted-foreground)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getEventTitle(t.eventId)}</td>
                   <td style={{ padding: '0.85rem 1.25rem', fontSize: '0.82rem' }}>{t.ticketTypeName}</td>
                   <td style={{ padding: '0.85rem 1.25rem' }}><span style={{ backgroundColor: sm.bg, color: sm.color, fontSize: '0.68rem', fontFamily: 'var(--font-mono)', letterSpacing: '0.04em', padding: '0.15rem 0.5rem', borderRadius: 2 }}>{t.status}</span></td>
-                  <td style={{ padding: '0.85rem 1.25rem', fontSize: '0.78rem', color: 'var(--color-muted-foreground)' }}>{t.usedAt ? new Date(t.usedAt).toLocaleDateString('es') : '—'}</td>
+                  <td style={{ padding: '0.85rem 1.25rem', fontSize: '0.78rem', color: 'var(--color-muted-foreground)' }}>{t.usedAt ? new Date(t.usedAt).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}</td>
                 </tr>
               )
             })}

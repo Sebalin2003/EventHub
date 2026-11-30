@@ -24,7 +24,7 @@ import { OrderItem } from './entities/order-item.entity.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { EventDao } from '../events/event.dao.js';
 import { EventsService, type EventCancellationResult } from '../events/events.service.js';
-import { EventStatus } from '../events/entities/event.entity.js';
+import { Event, EventStatus } from '../events/entities/event.entity.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
@@ -34,6 +34,23 @@ import { TicketStatus, type Ticket } from '../tickets/entities/ticket.entity.js'
 
 export type Buyer = { sub: string; email: string };
 export type Actor = { sub: string; role?: string };
+
+export type BackofficeOrder = {
+  id: string;
+  status: OrderStatus;
+  total: number;
+  paymentMethod: 'card' | 'mercadopago' | null;
+  mpPaymentId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  buyer: { id: string; name: string; email: string | null };
+  event: { id: string; legacyId: string | null; title: string } | null;
+  items: Array<{ eventId: string; ticketTypeId: string | null; ticketType: string; quantity: number; unitPrice: number; subtotal: number }>;
+  tickets: Array<{ id: string; code: string; eventId: string; ticketType: string | null; status: string; scannedAt: Date | null }>;
+};
+
+// Tope de filas por consulta del backoffice (las más recientes primero).
+const BACKOFFICE_ORDERS_LIMIT = 500;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Cupo que se vuelve a tomar cuando el pago de Mercado Pago llega con la reserva vencida: se confirma enseguida.
@@ -780,6 +797,87 @@ export class OrdersService {
       where: { userId },
       relations: { items: true },
       order: { createdAt: 'DESC' },
+    });
+  }
+
+  /**
+   * Ventas y pagos leídos de la base para el backoffice: el administrador ve todas las órdenes y el
+   * organizador solo las de sus eventos. Antes los paneles mostraban datos locales del navegador,
+   * así que una compra hecha desde otro dispositivo no aparecía nunca.
+   */
+  async listBackofficeOrders(actor: Actor, eventId?: string): Promise<BackofficeOrder[]> {
+    if (!this.eventDao) return [];
+    const isAdmin = actor.role === UserRole.ADMIN;
+    let eventIds: string[] | null = null;
+    if (eventId) {
+      const event = await this.eventDao.findOne(eventId);
+      if (!isAdmin && event.organizerId !== actor.sub) throw new ForbiddenException('Not your event');
+      eventIds = [event.id];
+    } else if (!isAdmin) {
+      eventIds = (await this.eventDao.findByOrganizer(actor.sub)).map(event => event.id);
+      if (eventIds.length === 0) return [];
+    }
+
+    const query = this.orderRepo
+      .createQueryBuilder('o')
+      .leftJoinAndSelect('o.items', 'item')
+      // Solo datos de contacto del comprador: nunca el hash de la contraseña.
+      .leftJoin('o.user', 'buyer')
+      .addSelect(['buyer.id', 'buyer.firstName', 'buyer.lastName', 'buyer.email'])
+      .orderBy('o.createdAt', 'DESC')
+      .take(BACKOFFICE_ORDERS_LIMIT);
+    if (eventIds) {
+      query.where('o.id IN (SELECT si."orderId" FROM order_items si WHERE si."eventId" IN (:...eventIds))', { eventIds });
+    }
+    const orders = await query.getMany();
+    if (orders.length === 0) return [];
+
+    const orderEventIds = [...new Set(orders.flatMap(order => (order.items ?? []).map(item => item.eventId)))];
+    const events = orderEventIds.length
+      ? await this.orderRepo.manager.getRepository(Event).find({
+        where: { id: In(orderEventIds) },
+        select: { id: true, legacyId: true, title: true },
+      })
+      : [];
+    const eventById = new Map(events.map(event => [event.id, event]));
+    const tickets = this.tickets ? await this.tickets.findByOrderIds(orders.map(order => order.id)) : [];
+
+    return orders.map(order => {
+      const items = order.items ?? [];
+      const event = eventById.get(items[0]?.eventId ?? '');
+      return {
+        id: order.id,
+        status: order.status,
+        total: Number(order.total),
+        paymentMethod: order.paymentMethod ?? null,
+        mpPaymentId: order.mpPaymentId ?? null,
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+        buyer: {
+          id: order.userId,
+          name: order.user ? `${order.user.firstName} ${order.user.lastName}`.trim() : 'Comprador',
+          email: order.user?.email ?? null,
+        },
+        event: event ? { id: event.id, legacyId: event.legacyId ?? null, title: event.title } : null,
+        items: items.map(item => ({
+          eventId: item.eventId,
+          ticketTypeId: item.ticketTypeId,
+          ticketType: item.ticketType,
+          quantity: item.quantity,
+          unitPrice: Number(item.unitPrice),
+          subtotal: Number(item.subtotal),
+        })),
+        tickets: tickets
+          .filter(ticket => ticket.orderId === order.id)
+          .map(ticket => ({
+            id: ticket.id,
+            code: ticket.code,
+            eventId: ticket.eventId,
+            ticketType: ticket.ticketType,
+            status: ticket.status,
+            scannedAt: ticket.scannedAt,
+          })),
+      };
     });
   }
 

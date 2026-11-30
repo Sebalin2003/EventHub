@@ -47,6 +47,8 @@ export type OpenApiComponent =
   | 'Ticket'
   | 'ScanRequest'
   | 'ScanResult'
+  | 'BackofficeOrder'
+  | 'EventAttendees'
   | 'Favorite'
   | 'AiAdvisorRequest'
   | 'AiAdvisorResponse';

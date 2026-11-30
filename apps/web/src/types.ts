@@ -149,6 +149,11 @@ export interface Order {
   paymentAttemptId?: string
   refundPolicySnapshot?: RefundPolicy
   tickets: Ticket[]
+  /** Datos del backoffice (API): quién compró y cómo pagó. Las órdenes demo no los tienen. */
+  buyerName?: string
+  buyerEmail?: string | null
+  paymentMethod?: 'card' | 'mercadopago' | null
+  mpPaymentId?: string | null
 }
 
 export interface Ticket {

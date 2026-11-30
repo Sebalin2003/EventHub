@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { OrdersService } from './orders.service.js';
 import { OrdersController } from './orders.controller.js';
+import { BackofficeController } from './backoffice.controller.js';
 import { MercadoPagoWebhookController, MercadoPagoWebhookRateLimitGuard } from './mercadopago-webhook.controller.js';
 import { Order } from './entities/order.entity.js';
 import { OrderItem } from './entities/order-item.entity.js';
@@ -47,7 +48,7 @@ import {
       },
     ]),
   ],
-  controllers: [OrdersController, MercadoPagoWebhookController],
+  controllers: [OrdersController, MercadoPagoWebhookController, BackofficeController],
   providers: [OrdersService, JwtAuthGuard, RolesGuard, MercadoPagoWebhookRateLimitGuard],
   exports: [OrdersService],
 })

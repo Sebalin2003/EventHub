@@ -5,6 +5,7 @@ import type { CheckoutSelection, DemoState, Event, Hold, Order, PaymentAttempt, 
 import { Breadcrumb, StatusBadge, useToast } from '../shared/Ui'
 import { useI18n } from '../../i18n'
 import { ApiProblemError, createMercadoPagoPreference, createOrder, payOrder } from '../../api/orders'
+import { formatCardNumber, formatCvv, formatExpiryInput, onlyDigits, validateCard, type CardErrors, type CardField, type CardForm } from '../../cardValidation'
 
 type Props = {
   state: DemoState
@@ -38,8 +39,26 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
   const [cardName, setCardName] = useState('')
   const [cardExpiry, setCardExpiry] = useState('')
   const [cardCvv, setCardCvv] = useState('')
+  const [cardErrors, setCardErrors] = useState<CardErrors>({})
   const [apiOrderId, setApiOrderId] = useState('')
   const idempotencyKey = useRef(crypto.randomUUID())
+  const cardForm: CardForm = { number: cardNumber, name: cardName, expiry: cardExpiry, cvv: cardCvv }
+
+  function clearCardError(field: CardField) {
+    setCardErrors(current => {
+      if (!current[field]) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+  }
+
+  // Al salir de un campo con datos se avisa enseguida (un campo vacío se marca recién al confirmar).
+  function checkCardField(field: CardField) {
+    if (!cardForm[field]) return
+    const message = validateCard(cardForm)[field]
+    if (message) setCardErrors(current => ({ ...current, [field]: message }))
+  }
   const selectedType = event.ticketTypes.find(type => type.id === ticketTypeId)
   const selectedSector = event.sectors?.find(sector => sector.ticketTypeId === ticketTypeId)
   const effectiveQuantity = event.seatingMode === 'numbered' ? seatIds.length : quantity
@@ -113,6 +132,14 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
     eventSubmit.preventDefault()
     if (!hold || !selectedType || !apiOrderId) return
     setError('')
+    if (payMethod === 'card') {
+      const errors = validateCard(cardForm)
+      setCardErrors(errors)
+      if (Object.keys(errors).length > 0) {
+        setError('Revisá los datos de la tarjeta marcados abajo.')
+        return
+      }
+    }
     setStep('processing')
     try {
       if (payMethod === 'mercado-pago') {
@@ -121,7 +148,7 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
         window.location.assign(pref.checkoutUrl || pref.initPoint)
         return
       }
-      const paid = await payOrder(apiOrderId, cardNumber.replace(/\s/g, ''))
+      const paid = await payOrder(apiOrderId, onlyDigits(cardNumber), cardExpiry)
       const paidTotalCents = Math.round(Number(paid.total) * 100)
       const tickets = (paid.tickets ?? []) as Array<{ id: string; code: string; eventId: string; ticketType: string | null; status: string; createdAt: string }>
       const localTickets: Ticket[] = tickets.map(ticket => ({
@@ -220,7 +247,14 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
             <header><span>2</span><div><h2>{t('paymentMethod')}</h2><p>{t('paymentData')}</p></div></header>
             {step === 'payment' && <form className="checkout-step__body payment-form" onSubmit={pay}>
               <fieldset className="payment-methods"><legend>{t('paymentMethod')}</legend>{[['card', t('card')], ['paypal', t('paypal')], ['mercado-pago', t('mercadoPago')]].map(([value, label]) => <label key={value}><input type="radio" name="payment" value={value} checked={payMethod === value} onChange={() => setPayMethod(value)} />{label}</label>)}</fieldset>
-              {payMethod === 'card' && <><label>{t('cardNumber')}<input required inputMode="numeric" autoComplete="cc-number" placeholder="4242 4242 4242 4242" value={cardNumber} onChange={event => setCardNumber(event.target.value)} /></label><label>{t('cardName')}<input required autoComplete="cc-name" placeholder="NOMBRE APELLIDO" value={cardName} onChange={event => setCardName(event.target.value)} /></label><div className="field-row"><label>{t('expiration')}<input required placeholder="MM/AA" autoComplete="cc-exp" value={cardExpiry} onChange={event => setCardExpiry(event.target.value)} /></label><label>CVV<input required inputMode="numeric" placeholder="123" autoComplete="cc-csc" value={cardCvv} onChange={event => setCardCvv(event.target.value)} /></label></div></>}
+              {payMethod === 'card' && <>
+                <label>{t('cardNumber')}<input required inputMode="numeric" autoComplete="cc-number" placeholder="4242 4242 4242 4242" maxLength={23} value={cardNumber} onChange={event => { setCardNumber(formatCardNumber(event.target.value)); clearCardError('number') }} onBlur={() => checkCardField('number')} aria-invalid={Boolean(cardErrors.number)} aria-describedby={cardErrors.number ? 'card-number-error' : undefined} />{cardErrors.number && <small id="card-number-error" className="field-error">{cardErrors.number}</small>}</label>
+                <label>{t('cardName')}<input required autoComplete="cc-name" placeholder="NOMBRE APELLIDO" maxLength={60} value={cardName} onChange={event => { setCardName(event.target.value.toUpperCase()); clearCardError('name') }} onBlur={() => checkCardField('name')} aria-invalid={Boolean(cardErrors.name)} aria-describedby={cardErrors.name ? 'card-name-error' : undefined} />{cardErrors.name && <small id="card-name-error" className="field-error">{cardErrors.name}</small>}</label>
+                <div className="field-row">
+                  <label>{t('expiration')}<input required inputMode="numeric" placeholder="MM/AA" autoComplete="cc-exp" maxLength={5} value={cardExpiry} onChange={event => { setCardExpiry(formatExpiryInput(event.target.value, cardExpiry)); clearCardError('expiry') }} onBlur={() => checkCardField('expiry')} aria-invalid={Boolean(cardErrors.expiry)} aria-describedby={cardErrors.expiry ? 'card-expiry-error' : undefined} />{cardErrors.expiry && <small id="card-expiry-error" className="field-error">{cardErrors.expiry}</small>}</label>
+                  <label>CVV<input required inputMode="numeric" placeholder="123" autoComplete="cc-csc" maxLength={4} value={cardCvv} onChange={event => { setCardCvv(formatCvv(event.target.value, cardNumber)); clearCardError('cvv') }} onBlur={() => checkCardField('cvv')} aria-invalid={Boolean(cardErrors.cvv)} aria-describedby={cardErrors.cvv ? 'card-cvv-error' : undefined} />{cardErrors.cvv && <small id="card-cvv-error" className="field-error">{cardErrors.cvv}</small>}</label>
+                </div>
+              </>}
               {payMethod === 'mercado-pago' && <p className="field-hint">Serás redirigido al entorno seguro de Mercado Pago (Checkout Pro) para completar tu pago.</p>}
               <button className="button button--primary button--block" type="submit">{payMethod === 'mercado-pago' ? 'Pagar con Mercado Pago' : t('confirmPurchase')} · {formatMoney(subtotalCents, locale)}</button>
             </form>}

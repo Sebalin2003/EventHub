@@ -19,16 +19,19 @@ function Stat({ label, value, sub, accent }: { label: string; value: string | nu
 
 export default function OrgDashboard({ events, orders, onNew }: Props) {
   const published = events.filter(e => e.status === 'publicado')
-  const totalSold = orders.reduce((s, o) => s + o.quantity, 0)
-  const totalRevenue = orders.filter(o => o.status === 'confirmado').reduce((s, o) => s + o.total, 0)
-  const totalCheckIns = events.reduce((s, e) => s + e.checkIns, 0)
+  const confirmed = orders.filter(o => o.status === 'confirmado')
+  const totalSold = confirmed.reduce((s, o) => s + o.quantity, 0)
+  const totalRevenue = confirmed.reduce((s, o) => s + o.total, 0)
+  // Entradas usadas en la puerta según la API; en modo demo, el contador local del evento.
+  const usedTickets = orders.flatMap(o => o.tickets).filter(t => t.status === 'usado').length
+  const totalCheckIns = Math.max(usedTickets, events.reduce((s, e) => s + e.checkIns, 0))
   const totalCapacity = events.reduce((s, e) => s + e.capacity, 0)
 
   const recentSales = [...orders].sort((a, b) => new Date(b.purchasedAt).getTime() - new Date(a.purchasedAt).getTime()).slice(0, 6)
 
   // Sales by ticket type
   const byType: Record<string, { qty: number; rev: number }> = {}
-  orders.forEach(o => {
+  confirmed.forEach(o => {
     if (!byType[o.ticketTypeName]) byType[o.ticketTypeName] = { qty: 0, rev: 0 }
     byType[o.ticketTypeName].qty += o.quantity
     byType[o.ticketTypeName].rev += o.total
@@ -121,7 +124,7 @@ export default function OrgDashboard({ events, orders, onNew }: Props) {
             <tbody>
               {recentSales.map(o => (
                 <tr key={o.id} style={{ borderTop: '1px solid var(--color-border)' }}>
-                  <td style={{ padding: '0.75rem 1.25rem', fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{o.id}</td>
+                  <td style={{ padding: '0.75rem 1.25rem', fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }} title={o.id}>{o.id.length > 12 ? `${o.id.slice(0, 8)}…` : o.id}</td>
                   <td style={{ padding: '0.75rem 1.25rem', fontSize: '0.83rem', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getEventTitle(o.eventId)}</td>
                   <td style={{ padding: '0.75rem 1.25rem', fontSize: '0.83rem' }}>{o.ticketTypeName}</td>
                   <td style={{ padding: '0.75rem 1.25rem', fontFamily: 'var(--font-mono)', fontSize: '0.83rem' }}>{o.quantity}</td>

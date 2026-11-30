@@ -1577,6 +1577,99 @@
         }
       }
     },
+    "/check-in/events/{eventId}/attendees": {
+      "get": {
+        "tags": [
+          "Check-in"
+        ],
+        "summary": "Lista de ingreso del evento (staff/admin, o el organizador dueño)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID o legacyId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Entradas del evento con su titular y estado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventAttendees"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/backoffice/orders": {
+      "get": {
+        "tags": [
+          "Órdenes"
+        ],
+        "summary": "Ventas y pagos (admin: todas; organizador: solo sus eventos)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Filtra por evento (UUID o legacyId)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Órdenes con comprador, método de pago y entradas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BackofficeOrder"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/me/favorites": {
       "get": {
         "tags": [
@@ -2471,11 +2564,231 @@
       },
       "PayOrderRequest": {
         "type": "object",
+        "required": [
+          "card"
+        ],
         "properties": {
           "card": {
             "type": "string",
-            "minLength": 12,
-            "maxLength": 23
+            "pattern": "^\\d(?: ?\\d){12,18}$",
+            "description": "13 a 19 dígitos (espacios opcionales) con dígito verificador de Luhn válido"
+          },
+          "expiry": {
+            "type": "string",
+            "pattern": "^(0[1-9]|1[0-2])/\\d{2}$",
+            "description": "Opcional. MM/AA vigente (no vencida)"
+          }
+        }
+      },
+      "BackofficeOrder": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "total",
+          "buyer",
+          "items",
+          "tickets",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "processing",
+              "paid",
+              "cancelled",
+              "refunded"
+            ]
+          },
+          "total": {
+            "type": "number"
+          },
+          "paymentMethod": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "card",
+              "mercadopago",
+              null
+            ]
+          },
+          "mpPaymentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "buyer": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "event": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "legacyId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderItem"
+            }
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "code",
+                "status"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "eventId": {
+                  "type": "string"
+                },
+                "ticketType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "string"
+                },
+                "scannedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "EventAttendees": {
+        "type": "object",
+        "required": [
+          "eventId",
+          "title",
+          "total",
+          "checkedIn",
+          "attendees"
+        ],
+        "properties": {
+          "eventId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Entradas no canceladas"
+          },
+          "checkedIn": {
+            "type": "integer",
+            "description": "Entradas ya usadas en la puerta"
+          },
+          "attendees": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "ticketId",
+                "code",
+                "status",
+                "holderName"
+              ],
+              "properties": {
+                "ticketId": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "orderId": {
+                  "type": "string"
+                },
+                "ticketType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "string"
+                },
+                "scannedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "purchasedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "holderName": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       },

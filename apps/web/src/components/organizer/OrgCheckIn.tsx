@@ -2,9 +2,9 @@ import { useState } from 'react'
 import type { Event, Order, CheckInRecord } from '../../types'
 import { scanTicket } from '../../api/checkin'
 
-type Props = { events: Event[]; orders: Order[] }
+type Props = { events: Event[]; orders: Order[]; onScanned?: () => void }
 
-export default function OrgCheckIn({ events, orders }: Props) {
+export default function OrgCheckIn({ events, orders, onScanned }: Props) {
   const [selectedEventId, setSelectedEventId] = useState(events[0]?.id ?? '')
   const [checkIns, setCheckIns] = useState<CheckInRecord[]>([])
   const [scanInput, setScanInput] = useState('')
@@ -12,7 +12,11 @@ export default function OrgCheckIn({ events, orders }: Props) {
 
   const ev = events.find(e => e.id === selectedEventId)
   const allTickets = orders.filter(o => o.eventId === selectedEventId).flatMap(o => o.tickets)
-  const checkedInIds = new Set(checkIns.filter(c => c.result === 'ENTRADA_VALIDA').map(c => c.ticketId))
+  // Ingresados = entradas ya usadas según la API (cualquier puerta) + las validadas en esta sesión.
+  const checkedInIds = new Set([
+    ...allTickets.filter(ticket => ticket.status === 'usado').map(ticket => ticket.id),
+    ...checkIns.filter(c => c.result === 'ENTRADA_VALIDA').map(c => c.ticketId),
+  ])
 
   async function handleScan(e: React.FormEvent) {
     e.preventDefault()
@@ -20,7 +24,7 @@ export default function OrgCheckIn({ events, orders }: Props) {
     if (!code) return
     try {
       const apiResult = await scanTicket(code, selectedEventId)
-      const ticket = allTickets.find(item => item.id === apiResult.ticketId || item.qrCode === code)
+      const ticket = allTickets.find(item => item.id === apiResult.ticketId || item.qrCode === code || item.code === apiResult.code)
       const record: CheckInRecord = {
         id: `ci${Date.now()}`,
         ticketId: apiResult.ticketId,
@@ -51,6 +55,7 @@ export default function OrgCheckIn({ events, orders }: Props) {
       setLastResult({ code, result })
     }
     setScanInput('')
+    onScanned?.()
     setTimeout(() => setLastResult(null), 4000)
   }
 
