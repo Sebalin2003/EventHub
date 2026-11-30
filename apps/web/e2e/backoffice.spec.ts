@@ -123,4 +123,57 @@ test.describe('Backoffice y validación de tarjeta', () => {
     await expect(payment).toContainText('Aprobado')
     await adminContext.close()
   })
+
+  test('A12. El QR de la entrada descargada es real: el staff lo lee y consume la entrada una sola vez', async ({ browser }, testInfo) => {
+    // Comprador: compra y descarga su entrada en PNG desde «Mis entradas».
+    const buyerContext = await browser.newContext()
+    const buyer = await buyerContext.newPage()
+    await loginAsNewBuyer(buyer, 'a12')
+    await reserveEcommerceTicket(buyer)
+    await buyer.getByPlaceholder('4242 4242 4242 4242').fill('4242424242424242')
+    await buyer.getByPlaceholder('NOMBRE APELLIDO').fill('MARIA GONZALEZ')
+    await buyer.getByPlaceholder('MM/AA').fill('12/30')
+    await buyer.getByPlaceholder('123').fill('123')
+    await buyer.getByRole('button', { name: /Confirmar compra/ }).click()
+    await expect(buyer.getByRole('heading', { level: 1, name: 'Compra confirmada' })).toBeVisible()
+    await buyer.getByRole('button', { name: 'Ver mis entradas' }).click()
+    const row = buyer.locator('.ticket-row').filter({ hasText: 'E-commerce para Emprendimientos' }).first()
+    await row.locator('.ticket-row__summary').click()
+    const code = (await row.locator('.ticket-qr small').textContent())!.trim()
+    expect(code).toMatch(/^EVT-[0-9A-F]{16}$/)
+    await expect(row.getByRole('img', { name: `Código QR de la entrada ${code}` })).toBeVisible()
+    const download = buyer.waitForEvent('download')
+    await row.getByRole('button', { name: 'Descargar PNG' }).click()
+    const ticketPng = testInfo.outputPath(`${code}.png`)
+    await (await download).saveAs(ticketPng)
+    await buyerContext.close()
+
+    // Staff en otro navegador: sube la imagen al lector (sin cámara en el CI) y la entrada se consume.
+    const staffContext = await browser.newContext()
+    const staff = await staffContext.newPage()
+    await gotoHome(staff)
+    await loginWithDemo(staff, 'Staff')
+    await staff.getByRole('button', { name: /E-commerce para Emprendimientos/ }).click()
+
+    const scanImage = async () => {
+      await staff.getByRole('button', { name: 'Escanear con la cámara' }).click()
+      const dialog = staff.getByRole('dialog', { name: 'Escanear entrada' })
+      await expect(dialog).toBeVisible()
+      await dialog.getByLabel('Subir imagen del QR').setInputFiles(ticketPng)
+      await expect(dialog).toBeHidden()
+    }
+
+    const validated = staff.waitForRequest(request => request.url().includes(`/check-in/${code}/scan`))
+    await scanImage()
+    await validated
+    await expect(staff.getByText('Entrada válida', { exact: true })).toBeVisible()
+    const attendees = staff.getByRole('region', { name: 'Lista de asistentes' })
+    await attendees.getByLabel('Buscar asistente').fill(code)
+    await expect(attendees).toContainText('Ingresó')
+
+    // La misma imagen otra vez: la API rechaza el segundo uso.
+    await scanImage()
+    await expect(staff.getByText('Entrada ya utilizada', { exact: true })).toBeVisible()
+    await staffContext.close()
+  })
 })

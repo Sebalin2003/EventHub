@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Event, Order, CheckInRecord } from '../../types'
 import { scanTicket } from '../../api/checkin'
+import QrScanner from '../shared/QrScanner'
 
 type Props = { events: Event[]; orders: Order[]; onScanned?: () => void }
 
@@ -8,6 +9,7 @@ export default function OrgCheckIn({ events, orders, onScanned }: Props) {
   const [selectedEventId, setSelectedEventId] = useState(events[0]?.id ?? '')
   const [checkIns, setCheckIns] = useState<CheckInRecord[]>([])
   const [scanInput, setScanInput] = useState('')
+  const [scannerOpen, setScannerOpen] = useState(false)
   const [lastResult, setLastResult] = useState<{ code: string; result: CheckInRecord['result']; name?: string } | null>(null)
 
   const ev = events.find(e => e.id === selectedEventId)
@@ -18,9 +20,14 @@ export default function OrgCheckIn({ events, orders, onScanned }: Props) {
     ...checkIns.filter(c => c.result === 'ENTRADA_VALIDA').map(c => c.ticketId),
   ])
 
-  async function handleScan(e: React.FormEvent) {
+  function handleScan(e: React.FormEvent) {
     e.preventDefault()
-    const code = scanInput.trim()
+    void validateCode(scanInput)
+  }
+
+  // Valida un código tipeado o leído del QR (cámara o imagen subida): la API decide si la entrada es válida.
+  async function validateCode(rawCode: string) {
+    const code = rawCode.trim()
     if (!code) return
     try {
       const apiResult = await scanTicket(code, selectedEventId)
@@ -94,6 +101,8 @@ export default function OrgCheckIn({ events, orders, onScanned }: Props) {
                 style={{ flex: 1, padding: '0.6rem 0.85rem', border: 'none', borderRadius: 'var(--radius)', fontFamily: 'var(--font-mono)', fontSize: '0.85rem', outline: 'none' }} autoFocus />
               <button type="submit" style={{ padding: '0.6rem 1rem', border: 'none', borderRadius: 'var(--radius)', backgroundColor: 'var(--color-accent)', color: '#fff', fontFamily: 'var(--font-body)', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>Validar</button>
             </form>
+            <button type="button" onClick={() => setScannerOpen(true)} style={{ display: 'block', width: '100%', marginTop: '0.6rem', padding: '0.6rem 1rem', border: '1px solid rgba(245,243,238,0.35)', borderRadius: 'var(--radius)', backgroundColor: 'transparent', color: '#F5F3EE', fontFamily: 'var(--font-body)', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>Escanear con la cámara</button>
+            {scannerOpen && <QrScanner onDetected={code => { void validateCode(code) }} onClose={() => setScannerOpen(false)} />}
           </div>
 
           {/* Last result */}

@@ -151,11 +151,11 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 1. Ir a **Mis entradas**.
 2. Presionar una entrada para expandirla.
 
-**Resultado esperado:** se muestran el código de la entrada (`EVT-…`), el estado y el código QR. Ese código es el que valida el staff en la puerta (tarea S1).
+**Resultado esperado:** se muestran el código de la entrada (`EVT-…`), el estado y el código QR. El QR es real: codifica ese mismo código, que es el que valida el staff en la puerta (tarea S1). Se puede comprobar con cualquier lector de QR del celular.
 
 3. Presionar el botón de descarga.
 
-**Resultado esperado:** se descarga un archivo PNG con la entrada. Si el navegador bloquea la descarga, aparece una notificación de error sin romper la pantalla.
+**Resultado esperado:** se descarga un archivo PNG con la entrada y su QR (el mismo que se ve en pantalla). Si el navegador bloquea la descarga, aparece una notificación de error sin romper la pantalla.
 
 ### Tarea A6 — Provocar un pago rechazado (camino alternativo)
 
@@ -214,7 +214,9 @@ El login con credenciales se valida contra la API real y devuelve un JWT. El log
 3. En el campo **Escanear código QR o introducir ID**, escribir el código de una entrada comprada en la tarea A4 (el `EVT-…` que muestra **Mis entradas**).
 4. Presionar **Validar**.
 
-**Resultado esperado:** se muestra **Entrada válida**, el nombre del asistente y el evento. El contador de ingresados aumenta.
+**Resultado esperado:** se muestra **Entrada válida**, el nombre del asistente y el evento. El contador de ingresados aumenta y, en la lista de asistentes, la entrada pasa a **Ingresó**.
+
+**Variante con QR:** en lugar de escribir el código, presionar **Escanear con la cámara** y apuntar al QR de la entrada (en la pantalla del celular o impreso). Si no hay cámara, en el mismo panel presionar **Subir imagen del QR** y elegir el PNG descargado en la tarea A5 o una captura de pantalla. El resultado es el mismo. La cámara solo se habilita en páginas seguras (HTTPS o `localhost`); desde otro dispositivo por la IP de la red local, usar la subida de imagen.
 
 ### Tarea S2 — Detectar el doble uso
 

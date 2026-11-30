@@ -159,6 +159,8 @@ export default function CheckoutPage({ state, event, currentUser, dispatch, onCo
         ticketTypeId: selectedType.id,
         ticketTypeName: selectedType.name,
         qrCode: ticket.code,
+        // Código de puerta (EVT-…): es lo que se imprime y lo que codifica el QR de la confirmación.
+        code: ticket.code,
         status: 'activo',
         eventTitle: event.title,
         eventDate: event.date,

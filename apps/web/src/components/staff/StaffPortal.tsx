@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { Event, Order, CheckInRecord, UserProfile } from '../../types'
 import BrandLogo from '../shared/BrandLogo'
 import { scanTicket } from '../../api/checkin'
+import QrScanner from '../shared/QrScanner'
 import { accessToken } from '../../api/events'
 import { fetchEventAttendees, ticketStatusLabel, type EventAttendeeList } from '../../api/backoffice'
 
@@ -29,6 +30,7 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
   const [attendeeList, setAttendeeList] = useState<EventAttendeeList | null>(null)
   const [attendeeError, setAttendeeError] = useState('')
   const [search, setSearch] = useState('')
+  const [scannerOpen, setScannerOpen] = useState(false)
 
   const published = events.filter(e => e.status === 'publicado')
   const ev = published.find(e => e.id === selectedEventId)
@@ -56,9 +58,14 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
   const visibleAttendees = (attendeeList?.attendees ?? [])
     .filter(attendee => !term || attendee.holderName.toLowerCase().includes(term) || attendee.code.toLowerCase().includes(term))
 
-  async function handleScan(e: React.FormEvent) {
+  function handleScan(e: React.FormEvent) {
     e.preventDefault()
-    const code = scanInput.trim()
+    void validateCode(scanInput)
+  }
+
+  // Valida un código tipeado o leído del QR (cámara o imagen subida): la API decide si la entrada es válida.
+  async function validateCode(rawCode: string) {
+    const code = rawCode.trim()
     if (!code || !selectedEventId) return
     try {
       const apiResult = await scanTicket(code, selectedEventId)
@@ -85,7 +92,7 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
         attendeeName: 'Desconocido',
         ticketType: '—',
         checkedInAt: new Date().toISOString(),
-        result: alreadyUsed ? 'ENTRADA_YA_UTILIZADA' : 'ENTRADA_INVALIDA',
+        result: alreadyUsed ? 'ENTRADA_YA_UTILIZADA' : /otro evento/i.test(message) ? 'ENTRADA_EVENTO_INCORRECTO' : 'ENTRADA_INVALIDA',
       }
       onCheckIn({ ...record, operatorId: currentUser.id })
       setLastResult({ ...record, flash: true })
@@ -178,7 +185,9 @@ export default function StaffPortal({ events, orders, currentUser, checkIns, onC
                   Validar
                 </button>
               </div>
+              <button type="button" onClick={() => setScannerOpen(true)} style={{ display: 'block', width: '100%', marginTop: '0.6rem', padding: '0.75rem 1rem', border: '1px solid rgba(255,255,255,0.3)', borderRadius: 'var(--radius)', backgroundColor: 'transparent', color: '#F5F3EE', fontFamily: 'var(--font-body)', fontWeight: 600, fontSize: '0.9rem', cursor: 'pointer' }}>Escanear con la cámara</button>
             </form>
+            {scannerOpen && <QrScanner onDetected={code => { void validateCode(code) }} onClose={() => setScannerOpen(false)} />}
 
             {/* Lista de ingreso (API) */}
             {attendeeError && <p role="alert" style={{ margin: '0 0 1rem', color: '#FFB4B4', fontSize: '0.8rem' }}>{attendeeError}</p>}
