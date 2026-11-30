@@ -18,7 +18,8 @@ process.env.DB_DATABASE = process.env.DB_DATABASE ?? 'evenhub';
 process.env.RABBITMQ_URL = process.env.RABBITMQ_URL ?? 'amqp://user:password@localhost:5672';
 
 const realFetch = globalThis.fetch;
-const mp = { sequence: 8_000_000, payments: new Map<string, Record<string, unknown>>(), refunds: [] as string[] };
+// Ids distintos en cada corrida (orders.mpPaymentId es único y el CI repite la suite sobre la misma base).
+const mp = { sequence: Date.now() * 1000, payments: new Map<string, Record<string, unknown>>(), refunds: [] as string[] };
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 

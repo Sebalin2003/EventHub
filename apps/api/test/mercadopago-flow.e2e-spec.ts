@@ -24,7 +24,9 @@ type MpPayment = Record<string, unknown> & { id: number; status: string };
 
 const realFetch = globalThis.fetch;
 const mp = {
-  sequence: 7_000_000,
+  // Ids distintos en cada corrida: el CI corre la suite 3 veces sobre la misma base y
+  // orders.mpPaymentId es único (con un valor fijo, la 2.ª corrida chocaba y respondía 409).
+  sequence: Date.now() * 1000,
   payments: new Map<string, MpPayment>(),
   preferences: [] as Array<Record<string, any>>,
   refunds: [] as string[],
@@ -111,7 +113,14 @@ describe.sequential('Mercado Pago Checkout Pro (API de MP simulada, resto real)'
     dataSource = app.get(DataSource);
     inventory = app.get(InventoryService);
 
-    const login = await request(API()).post('/auth/login').send({ email: 'lucia@email.com.ar', password: 'password' }).expect(200);
+    // Comprador nuevo por corrida: con una cuenta seed fija, las corridas repetidas del CI sobre la
+    // misma base acumulaban entradas de e20 hasta chocar con el límite de 10 por persona.
+    const email = `mp-e2e-${Date.now()}@eventhub.test`;
+    await request(API())
+      .post('/auth/register')
+      .send({ email, password: 'clave-segura-mp-e2e', firstName: 'Comprador', lastName: 'MercadoPago' })
+      .expect(201);
+    const login = await request(API()).post('/auth/login').send({ email, password: 'clave-segura-mp-e2e' }).expect(200);
     token = login.body.accessToken;
   }, 120000);
 
