@@ -1,26 +1,37 @@
 import { useState } from 'react'
 import type { Event, Order, CheckInRecord } from '../../types'
 import { scanTicket } from '../../api/checkin'
+import QrScanner from '../shared/QrScanner'
 
-type Props = { events: Event[]; orders: Order[] }
+type Props = { events: Event[]; orders: Order[]; onScanned?: () => void }
 
-export default function OrgCheckIn({ events, orders }: Props) {
+export default function OrgCheckIn({ events, orders, onScanned }: Props) {
   const [selectedEventId, setSelectedEventId] = useState(events[0]?.id ?? '')
   const [checkIns, setCheckIns] = useState<CheckInRecord[]>([])
   const [scanInput, setScanInput] = useState('')
+  const [scannerOpen, setScannerOpen] = useState(false)
   const [lastResult, setLastResult] = useState<{ code: string; result: CheckInRecord['result']; name?: string } | null>(null)
 
   const ev = events.find(e => e.id === selectedEventId)
   const allTickets = orders.filter(o => o.eventId === selectedEventId).flatMap(o => o.tickets)
-  const checkedInIds = new Set(checkIns.filter(c => c.result === 'ENTRADA_VALIDA').map(c => c.ticketId))
+  // Ingresados = entradas ya usadas según la API (cualquier puerta) + las validadas en esta sesión.
+  const checkedInIds = new Set([
+    ...allTickets.filter(ticket => ticket.status === 'usado').map(ticket => ticket.id),
+    ...checkIns.filter(c => c.result === 'ENTRADA_VALIDA').map(c => c.ticketId),
+  ])
 
-  async function handleScan(e: React.FormEvent) {
+  function handleScan(e: React.FormEvent) {
     e.preventDefault()
-    const code = scanInput.trim()
+    void validateCode(scanInput)
+  }
+
+  // Valida un código tipeado o leído del QR (cámara o imagen subida): la API decide si la entrada es válida.
+  async function validateCode(rawCode: string) {
+    const code = rawCode.trim()
     if (!code) return
     try {
       const apiResult = await scanTicket(code, selectedEventId)
-      const ticket = allTickets.find(item => item.id === apiResult.ticketId || item.qrCode === code)
+      const ticket = allTickets.find(item => item.id === apiResult.ticketId || item.qrCode === code || item.code === apiResult.code)
       const record: CheckInRecord = {
         id: `ci${Date.now()}`,
         ticketId: apiResult.ticketId,
@@ -51,6 +62,7 @@ export default function OrgCheckIn({ events, orders }: Props) {
       setLastResult({ code, result })
     }
     setScanInput('')
+    onScanned?.()
     setTimeout(() => setLastResult(null), 4000)
   }
 
@@ -89,6 +101,8 @@ export default function OrgCheckIn({ events, orders }: Props) {
                 style={{ flex: 1, padding: '0.6rem 0.85rem', border: 'none', borderRadius: 'var(--radius)', fontFamily: 'var(--font-mono)', fontSize: '0.85rem', outline: 'none' }} autoFocus />
               <button type="submit" style={{ padding: '0.6rem 1rem', border: 'none', borderRadius: 'var(--radius)', backgroundColor: 'var(--color-accent)', color: '#fff', fontFamily: 'var(--font-body)', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>Validar</button>
             </form>
+            <button type="button" onClick={() => setScannerOpen(true)} style={{ display: 'block', width: '100%', marginTop: '0.6rem', padding: '0.6rem 1rem', border: '1px solid rgba(245,243,238,0.35)', borderRadius: 'var(--radius)', backgroundColor: 'transparent', color: '#F5F3EE', fontFamily: 'var(--font-body)', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>Escanear con la cámara</button>
+            {scannerOpen && <QrScanner onDetected={code => { void validateCode(code) }} onClose={() => setScannerOpen(false)} />}
           </div>
 
           {/* Last result */}

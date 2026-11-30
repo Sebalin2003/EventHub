@@ -86,6 +86,15 @@ test.describe('Accesibilidad WCAG 2.2 AA (axe-core)', () => {
     await audit(page, 'staff-checkin')
   })
 
+  test('Lector de QR del staff sin violaciones críticas ni serias', async ({ page }) => {
+    await gotoHome(page)
+    await loginWithDemo(page, 'Staff')
+    await page.getByRole('button', { name: /Argentina Tech Summit 2026/ }).click()
+    await page.getByRole('button', { name: 'Escanear con la cámara' }).click()
+    await expect(page.getByRole('dialog', { name: 'Escanear entrada' })).toBeVisible()
+    await audit(page, 'staff-qr-scanner')
+  })
+
   test('Portal del administrador sin violaciones críticas ni serias', async ({ page }) => {
     await gotoHome(page)
     await loginWithDemo(page, 'Administrador')

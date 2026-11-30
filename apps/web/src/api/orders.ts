@@ -65,10 +65,11 @@ export function createOrder(eventId: string, ticketType: string, quantity: numbe
   })
 }
 
-export function payOrder(orderId: string, card: string) {
+// El CVV no se envía: no lo usa el proveedor simulado y no debe viajar ni guardarse en el backend.
+export function payOrder(orderId: string, card: string, expiry?: string) {
   return authed<ApiOrder & { tickets?: unknown[] }>(`/api/orders/${orderId}/pay`, {
     method: 'POST',
-    body: JSON.stringify({ card }),
+    body: JSON.stringify(expiry ? { card, expiry } : { card }),
   })
 }
 

@@ -3,6 +3,7 @@ import {
   ConflictException,
   Controller,
   ForbiddenException,
+  Get,
   NotFoundException,
   Post,
   Param,
@@ -17,6 +18,7 @@ import { UserRole } from '../identity/entities/user.entity.js';
 import { EventDao } from '../events/event.dao.js';
 import { EventStatus } from '../events/entities/event.entity.js';
 import { TicketsService } from '../tickets/tickets.service.js';
+import { TicketStatus } from '../tickets/entities/ticket.entity.js';
 
 // El evento es obligatorio: sin él, un organizador podía validar entradas de eventos ajenos.
 export class ScanDto {
@@ -33,6 +35,30 @@ export class CheckInController {
     private readonly tickets: TicketsService,
     private readonly events: EventDao,
   ) {}
+
+  /**
+   * Lista de ingreso del evento (quién compró y si ya entró), leída de la base: el staff la ve desde
+   * cualquier dispositivo. Antes la web la armaba con datos locales del navegador y no mostraba compras reales.
+   */
+  @Get('events/:eventId/attendees')
+  async attendees(
+    @Param('eventId') eventId: string,
+    @Req() req: { user: { sub: string; role: UserRole } },
+  ) {
+    const event = await this.events.findOne(eventId);
+    if (req.user.role === UserRole.ORGANIZER && event.organizerId !== req.user.sub) {
+      throw new ForbiddenException('Not your event');
+    }
+    const attendees = await this.tickets.listAttendees(event.id);
+    const valid = attendees.filter(attendee => attendee.status !== TicketStatus.CANCELLED);
+    return {
+      eventId: event.id,
+      title: event.title,
+      total: valid.length,
+      checkedIn: valid.filter(attendee => attendee.status === TicketStatus.USED || attendee.status === TicketStatus.SCANNED).length,
+      attendees,
+    };
+  }
 
   // ticketId acepta el UUID del ticket o su código QR.
   @Post(':ticketId/scan')

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Event, Order, UserProfile } from '../../types'
 import OrgDashboard from './OrgDashboard'
 import OrgEvents from './OrgEvents'
@@ -9,6 +9,7 @@ import OrgCheckIn from './OrgCheckIn'
 import { useToast } from '../shared/Ui'
 import BrandLogo from '../shared/BrandLogo'
 import { accessToken, cancelEvent, fetchOrganizerEvents, publishEvent } from '../../api/events'
+import { fetchBackofficeOrders, mapBackofficeOrder, type BackofficeOrder } from '../../api/backoffice'
 
 type OrgTab = 'dashboard' | 'eventos' | 'crear' | 'ventas' | 'asistentes' | 'checkin'
 
@@ -44,8 +45,22 @@ export default function OrganizerPortal({ events, orders, currentUser, onLogout,
       .catch(() => notify('No se pudieron cargar tus eventos desde el servidor.', 'error'))
   }, [currentUser.id])
 
+  // Ventas reales desde la API (cualquier dispositivo). Se recargan al cambiar de pestaña para ver compras nuevas.
+  // Sin sesión con la API (modo demo sin backend) se siguen usando las órdenes locales.
+  const [sales, setSales] = useState<BackofficeOrder[] | null>(null)
+  const loadSales = useCallback(() => {
+    if (!accessToken()) return
+    fetchBackofficeOrders()
+      .then(setSales)
+      .catch(() => notify('No se pudieron cargar las ventas desde el servidor.', 'error'))
+  }, [notify])
+  useEffect(() => { loadSales() }, [currentUser.id, tab, loadSales])
+
   const myEvents = events.filter(e => e.organizerId === currentUser.id)
-  const myOrders = orders.filter(o => myEvents.some(e => e.id === o.eventId))
+  const myOrders = useMemo(
+    () => sales ? sales.map(order => mapBackofficeOrder(order, events)) : orders.filter(o => myEvents.some(e => e.id === o.eventId)),
+    [sales, events, orders, myEvents],
+  )
 
   function handleSaveEvent(ev: Event) {
     onUpsertEvent(ev)
@@ -117,7 +132,7 @@ export default function OrganizerPortal({ events, orders, currentUser, onLogout,
         {tab === 'crear' && <CreateEventWizard editing={editingEvent} organizerId={currentUser.id} organizerName={currentUser.name} onSave={handleSaveEvent} onCancel={() => setTab('eventos')} />}
         {tab === 'ventas' && <OrgSales events={myEvents} orders={myOrders} />}
         {tab === 'asistentes' && <OrgAttendees events={myEvents} orders={myOrders} />}
-        {tab === 'checkin' && <OrgCheckIn events={myEvents} orders={myOrders} />}
+        {tab === 'checkin' && <OrgCheckIn events={myEvents} orders={myOrders} onScanned={loadSales} />}
       </main>
     </div>
   )

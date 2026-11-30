@@ -12,9 +12,21 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository, type EntityManager } from 'typeorm';
 import { Ticket, TicketStatus } from './entities/ticket.entity.js';
 import { randomBytes } from 'crypto';
+import { User } from '../identity/entities/user.entity.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UNUSED_STATUSES: string[] = [TicketStatus.ISSUED, TicketStatus.EMITTED];
+
+export type EventAttendee = {
+  ticketId: string;
+  code: string;
+  orderId: string;
+  ticketType: string | null;
+  status: string;
+  scannedAt: Date | null;
+  purchasedAt: Date;
+  holderName: string;
+};
 
 export type CheckInResult = 'ENTRADA_VALIDA' | 'ENTRADA_YA_UTILIZADA' | 'ENTRADA_INVALIDA' | 'ENTRADA_EVENTO_INCORRECTO';
 
@@ -64,6 +76,37 @@ export class TicketsService {
 
   async findByOrder(orderId: string): Promise<Ticket[]> {
     return this.ticketsRepository.find({ where: { orderId } });
+  }
+
+  findByOrderIds(orderIds: string[]): Promise<Ticket[]> {
+    if (orderIds.length === 0) return Promise.resolve([]);
+    return this.ticketsRepository.find({ where: { orderId: In(orderIds) }, order: { createdAt: 'ASC' } });
+  }
+
+  /**
+   * Lista de ingreso de un evento para staff/organizador: cada entrada con el nombre del titular.
+   * No incluye email ni datos de pago (el staff solo necesita saber quién entra).
+   */
+  async listAttendees(eventId: string): Promise<EventAttendee[]> {
+    const tickets = await this.ticketsRepository.find({ where: { eventId }, order: { createdAt: 'ASC' } });
+    const userIds = [...new Set(tickets.map(ticket => ticket.userId))];
+    const holders = userIds.length
+      ? await this.ticketsRepository.manager.getRepository(User).find({
+        where: { id: In(userIds) },
+        select: { id: true, firstName: true, lastName: true },
+      })
+      : [];
+    const nameById = new Map(holders.map(holder => [holder.id, `${holder.firstName} ${holder.lastName}`.trim()]));
+    return tickets.map(ticket => ({
+      ticketId: ticket.id,
+      code: ticket.code,
+      orderId: ticket.orderId,
+      ticketType: ticket.ticketType,
+      status: ticket.status,
+      scannedAt: ticket.scannedAt,
+      purchasedAt: ticket.createdAt,
+      holderName: nameById.get(ticket.userId) ?? 'Titular',
+    }));
   }
 
   findByIdOrCode(idOrCode: string): Promise<Ticket | null> {

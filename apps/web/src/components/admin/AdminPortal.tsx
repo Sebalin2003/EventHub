@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { UserProfile, Event, AuditEntry } from '../../types'
 import BrandLogo from '../shared/BrandLogo'
+import { accessToken } from '../../api/events'
+import { BACKOFFICE_LIMIT, fetchBackofficeOrders, PAYMENT_METHOD_LABEL, type BackofficeOrder } from '../../api/backoffice'
+import { formatMoney } from '../../demoStore'
 
-type AdminTab = 'usuarios' | 'organizadores' | 'eventos' | 'auditoria'
+type AdminTab = 'usuarios' | 'organizadores' | 'eventos' | 'pagos' | 'auditoria'
 
 type Props = {
   users: UserProfile[]
@@ -16,6 +19,7 @@ const NAV: { key: AdminTab; label: string }[] = [
   { key: 'usuarios', label: 'Usuarios' },
   { key: 'organizadores', label: 'Organizadores' },
   { key: 'eventos', label: 'Eventos' },
+  { key: 'pagos', label: 'Pagos' },
   { key: 'auditoria', label: 'Auditoría' },
 ]
 
@@ -34,6 +38,14 @@ const STATUS_META: Record<string, { label: string; bg: string; color: string }> 
   finalizado: { label: 'Finalizado', bg: '#e8edf5', color: '#1B2A4A' },
 }
 
+const PAYMENT_STATUS: Record<BackofficeOrder['status'], { label: string; bg: string; color: string }> = {
+  paid: { label: 'Aprobado', bg: '#e6f4ea', color: '#1a6e2e' },
+  pending: { label: 'Pendiente', bg: '#fff3cd', color: '#7d5c00' },
+  processing: { label: 'Procesando', bg: '#fff3cd', color: '#7d5c00' },
+  cancelled: { label: 'Cancelado', bg: '#fde8e8', color: '#a02020' },
+  refunded: { label: 'Reembolsado', bg: '#e8edf5', color: '#1B2A4A' },
+}
+
 const ACTION_META: Record<string, { bg: string; color: string }> = {
   EVENTO_PUBLICADO: { bg: '#e6f4ea', color: '#1a6e2e' },
   EVENTO_CREADO: { bg: '#e8edf5', color: '#1B2A4A' },
@@ -43,6 +55,19 @@ const ACTION_META: Record<string, { bg: string; color: string }> = {
 
 export default function AdminPortal({ users, events, audit, currentUser, onLogout }: Props) {
   const [tab, setTab] = useState<AdminTab>('usuarios')
+  // Pagos reales desde la API: se recargan cada vez que se abre la pestaña.
+  const [payments, setPayments] = useState<BackofficeOrder[] | null>(null)
+  const [paymentsError, setPaymentsError] = useState('')
+  useEffect(() => {
+    if (tab !== 'pagos') return
+    if (!accessToken()) { setPaymentsError('Iniciá sesión con la API para ver los pagos.'); return }
+    fetchBackofficeOrders()
+      .then(list => { setPayments(list); setPaymentsError('') })
+      .catch(() => setPaymentsError('No se pudieron cargar los pagos desde el servidor.'))
+  }, [tab])
+  const approved = (payments ?? []).filter(order => order.status === 'paid')
+  const collectedCents = approved.reduce((sum, order) => sum + Math.round(order.total * 100), 0)
+  const refundedCount = (payments ?? []).filter(order => order.status === 'refunded').length
 
   const organizers = users.filter(u => u.role === 'ORGANIZADOR')
   const regularUsers = users.filter(u => u.role !== 'ADMIN')
@@ -181,6 +206,64 @@ export default function AdminPortal({ users, events, audit, currentUser, onLogou
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {tab === 'pagos' && (
+          <div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', marginBottom: '1.5rem' }}>
+              {[
+                { label: 'Cobrado', value: formatMoney(collectedCents) },
+                { label: 'Pagos aprobados', value: approved.length },
+                { label: 'Reembolsados', value: refundedCount },
+              ].map(stat => (
+                <div key={stat.label} style={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: '1rem 1.25rem' }}>
+                  <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: '0.62rem', letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--color-muted-foreground)' }}>{stat.label}</p>
+                  <p style={{ margin: '0.35rem 0 0', fontFamily: 'var(--font-display)', fontSize: '1.6rem', fontWeight: 700, color: 'var(--color-primary)', lineHeight: 1 }}>{stat.value}</p>
+                </div>
+              ))}
+            </div>
+            <div style={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
+              <div style={{ padding: '1rem 1.5rem', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.2rem', fontWeight: 600, margin: 0, color: 'var(--color-primary)' }}>Pagos</h2>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: 'var(--color-muted-foreground)' }}>{payments ? `${payments.length} órdenes` : ''}</span>
+              </div>
+              {payments && payments.length >= BACKOFFICE_LIMIT && <p style={{ margin: 0, padding: '0.75rem 1.5rem', borderBottom: '1px solid var(--color-border)', color: 'var(--color-muted-foreground)', fontSize: '0.8rem' }}>Se muestran los {BACKOFFICE_LIMIT} pagos más recientes; los totales de arriba corresponden a esos pagos.</p>}
+              {paymentsError && <p role="alert" style={{ margin: 0, padding: '1rem 1.5rem', color: '#a02020', fontSize: '0.85rem' }}>{paymentsError}</p>}
+              {!paymentsError && payments === null && <p style={{ margin: 0, padding: '2rem', textAlign: 'center', color: 'var(--color-muted-foreground)', fontStyle: 'italic' }}>Cargando pagos…</p>}
+              {payments && (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                    <thead>
+                      <tr style={{ backgroundColor: 'var(--color-secondary)' }}>
+                        {['Fecha', 'Orden', 'Comprador', 'Evento', 'Medio', 'ID Mercado Pago', 'Total', 'Estado'].map(h => (
+                          <th key={h} style={{ padding: '0.75rem 0.85rem', textAlign: 'left', fontFamily: 'var(--font-mono)', fontSize: '0.62rem', fontWeight: 500, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--color-muted-foreground)', whiteSpace: 'nowrap' }}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {payments.length === 0 ? (
+                        <tr><td colSpan={8} style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--color-muted-foreground)', fontStyle: 'italic' }}>Todavía no hay pagos registrados.</td></tr>
+                      ) : payments.map(order => {
+                        const status = PAYMENT_STATUS[order.status] ?? { label: order.status, bg: '#eee', color: '#333' }
+                        return (
+                          <tr key={order.id} style={{ borderTop: '1px solid var(--color-border)' }}>
+                            <td style={{ padding: '0.75rem 0.85rem', fontSize: '0.78rem', whiteSpace: 'nowrap', color: 'var(--color-muted-foreground)' }}>{new Date(order.createdAt).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+                            <td style={{ padding: '0.75rem 0.85rem', fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }} title={order.id}>{order.id.slice(0, 8)}…</td>
+                            <td style={{ padding: '0.75rem 0.85rem', fontSize: '0.82rem' }}><span style={{ fontWeight: 600 }}>{order.buyer.name}</span>{order.buyer.email && <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--color-muted-foreground)' }}>{order.buyer.email}</span>}</td>
+                            <td style={{ padding: '0.75rem 0.85rem', fontSize: '0.82rem', maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{order.event?.title ?? '—'}</td>
+                            <td style={{ padding: '0.75rem 0.85rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{order.paymentMethod ? PAYMENT_METHOD_LABEL[order.paymentMethod] : '—'}</td>
+                            <td style={{ padding: '0.75rem 0.85rem', fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>{order.mpPaymentId ?? '—'}</td>
+                            <td style={{ padding: '0.75rem 0.85rem', fontFamily: 'var(--font-mono)', fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-primary)', whiteSpace: 'nowrap' }}>{formatMoney(Math.round(order.total * 100))}</td>
+                            <td style={{ padding: '0.75rem 0.85rem' }}><span style={{ backgroundColor: status.bg, color: status.color, fontSize: '0.68rem', fontFamily: 'var(--font-mono)', letterSpacing: '0.04em', padding: '0.15rem 0.55rem', borderRadius: 2, whiteSpace: 'nowrap' }}>{status.label}</span></td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
