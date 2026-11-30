@@ -328,7 +328,10 @@ jobs:
       - name: Run k6 load test (p95 < 500 ms, error < 1%)
         run: |
           mkdir -p docs/evidencias
-          docker run --rm --network host \
+          # Se borra el resumen versionado y k6 corre con el usuario del runner: antes no podía escribir
+          # (permission denied) y la verificación siguiente leía el resumen viejo del repo, no el de esta corrida.
+          rm -f docs/evidencias/k6-summary.json
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
             -v "$PWD:/scripts" -w /scripts \
             -e API_URL=http://localhost:3000 \
             grafana/k6:0.54.0 run load-tests/k6-load-test.js

@@ -17,6 +17,11 @@ import { AiModule } from './modules/ai/ai.module.js';
 import { OutboxModule } from './common/broker/outbox.module.js';
 import { SecurityHeadersMiddleware } from './common/middleware/security-headers.middleware.js';
 
+function positiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -119,6 +124,12 @@ import { SecurityHeadersMiddleware } from './common/middleware/security-headers.
           ssl: sslRequired ? { rejectUnauthorized: false } : false,
           autoLoadEntities: true,
           synchronize: sync,
+          // Pool explícito (pg usa 10 por defecto y espera sin límite una conexión libre). Con un tope de espera,
+          // si el pool se agota ese request falla con error en vez de congelar toda la API.
+          extra: {
+            max: positiveInt(process.env.DB_POOL_MAX, 20),
+            connectionTimeoutMillis: positiveInt(process.env.DB_POOL_ACQUIRE_TIMEOUT_MS, 10000),
+          },
         };
       },
       inject: [ConfigService],
