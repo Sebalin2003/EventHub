@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import {
   gotoHome,
+  loginAsNewBuyer,
   loginWithCredentials,
   loginWithDemo,
   mainNav,
@@ -51,8 +52,7 @@ test.describe('Eje A - escenarios críticos E2E', () => {
   })
 
   test('A3. El asistente completa una compra y la entrada aparece en Mis entradas', async ({ page }) => {
-    await gotoHome(page)
-    await loginWithCredentials(page, 'maria@eventhub.com.ar')
+    await loginAsNewBuyer(page, 'a3')
     await openEventFromExplore(page, 'E-commerce', 'E-commerce para Emprendimientos')
 
     await page.getByRole('button', { name: 'Elegir entradas' }).click()
@@ -160,8 +160,7 @@ test.describe('Eje A - escenarios críticos E2E', () => {
     const buyer = await buyerContext.newPage()
     const staff = await staffContext.newPage()
 
-    await gotoHome(buyer)
-    await loginWithCredentials(buyer, 'maria@eventhub.com.ar')
+    await loginAsNewBuyer(buyer, 'a6')
     await openEventFromExplore(buyer, 'E-commerce', 'E-commerce para Emprendimientos')
     await buyer.getByRole('button', { name: 'Elegir entradas' }).click()
     await buyer.locator('.ticket-choice label').first().click()
@@ -198,8 +197,7 @@ test.describe('Eje A - escenarios críticos E2E', () => {
   })
 
   test('A9. Un pago rechazado muestra el motivo y permite reintentar con otra tarjeta', async ({ page }) => {
-    await gotoHome(page)
-    await loginWithCredentials(page, 'javier@eventhub.com.ar')
+    await loginAsNewBuyer(page, 'a9')
     await openEventFromExplore(page, 'E-commerce', 'E-commerce para Emprendimientos')
     await page.getByRole('button', { name: 'Elegir entradas' }).click()
     await page.locator('.ticket-choice label').first().click()

@@ -176,7 +176,12 @@ describe('OrdersService: reglas de negocio de la auditoría', () => {
       const paid = pendingOrder({ id: 'paid', status: OrderStatus.PAID, mpPaymentId: '9001' });
       const used = pendingOrder({ id: 'used', status: OrderStatus.PAID });
       const byId: Record<string, Order> = { pend: pending, paid, used };
-      const qb: any = { innerJoin: vi.fn(() => qb), where: vi.fn(() => qb), getMany: vi.fn(async () => [pending, paid, used]) };
+      const qb: any = {
+        innerJoin: vi.fn(() => qb),
+        leftJoinAndSelect: vi.fn(() => qb),
+        where: vi.fn(() => qb),
+        getMany: vi.fn(async () => [pending, paid, used]),
+      };
       orderRepo.createQueryBuilder = vi.fn(() => qb);
       orderRepo.findOne.mockImplementation(async ({ where: { id } }: any) => byId[id]);
       tickets.findByOrder.mockImplementation(async (orderId: string) =>
@@ -189,6 +194,64 @@ describe('OrdersService: reglas de negocio de la auditoría', () => {
       expect(paid.status).toBe(OrderStatus.REFUNDED);
       expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
       expect(used.status).toBe(OrderStatus.PAID);
+    });
+
+    it('una orden anterior con varios eventos no se reembolsa entera: queda para revisión manual', async () => {
+      const mixed = pendingOrder({
+        id: 'mixta',
+        status: OrderStatus.PAID,
+        items: [{ eventId: 'evt-1', quantity: 1 } as any, { eventId: 'evt-otro-organizador', quantity: 1 } as any],
+      });
+      const qb: any = { innerJoin: vi.fn(() => qb), leftJoinAndSelect: vi.fn(() => qb), where: vi.fn(() => qb), getMany: vi.fn(async () => [mixed]) };
+      orderRepo.createQueryBuilder = vi.fn(() => qb);
+
+      await expect(service.handleEventCancelled('evt-1')).resolves.toEqual({ cancelledOrders: 0, refundedOrders: 0, failedOrders: 1 });
+      expect(mixed.status).toBe(OrderStatus.PAID);
+      expect(tickets.cancelByOrder).not.toHaveBeenCalled();
+      expect(payments.refundMercadoPagoPayment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Segundo cobro con otro medio: tarjeta + Mercado Pago', () => {
+    const cardPaid = () =>
+      pendingOrder({ id: '11111111-2222-4333-8444-555555555555', status: OrderStatus.PAID, paymentMethod: 'card', user: { email: 'b@e.com' } as any });
+    const approved = (orderId: string) => ({
+      id: '9001', status: 'approved', statusDetail: 'accredited', externalReference: orderId, amount: 100, currency: 'ARS',
+    });
+
+    it('el pago con tarjeta registra el medio de pago', async () => {
+      const order = pendingOrder();
+      orderRepo.findOne.mockResolvedValue(order);
+      await service.pay(order.id, buyer, '4242424242424242');
+      expect(order.paymentMethod).toBe('card');
+    });
+
+    it('la vuelta de Mercado Pago para una orden ya cobrada con tarjeta devuelve el segundo cobro', async () => {
+      const order = cardPaid();
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+      await expect(service.confirmMercadoPagoPayment(order.id, '9001', buyer)).rejects.toThrow('ya estaba pagada con tarjeta');
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
+      expect(order.status).toBe(OrderStatus.PAID);
+    });
+
+    it('el webhook también devuelve el segundo cobro (antes lo daba por resuelto)', async () => {
+      const order = cardPaid();
+      orderRepo.findOne.mockResolvedValue(order);
+      payments.verifyMercadoPagoPayment.mockResolvedValue(approved(order.id));
+
+      await expect(service.handleMercadoPagoNotification('9001')).resolves.toEqual({ processed: true, status: 'rejected' });
+      expect(payments.refundMercadoPagoPayment).toHaveBeenCalledWith('9001');
+    });
+
+    it('una orden histórica sin datos de cobro sigue tomándose como pagada con ese pago (no se devuelve)', async () => {
+      const legacy = pendingOrder({ id: '11111111-2222-4333-8444-555555555555', status: OrderStatus.PAID });
+      orderRepo.findOne.mockResolvedValue(legacy);
+
+      await service.confirmMercadoPagoPayment(legacy.id, '9001', buyer);
+      expect(payments.verifyMercadoPagoPayment).not.toHaveBeenCalled();
+      expect(payments.refundMercadoPagoPayment).not.toHaveBeenCalled();
     });
   });
 });
@@ -283,19 +346,67 @@ describe('Entradas, check-in e inventario: autorización de la auditoría', () =
     expect(ticketsService.checkIn).not.toHaveBeenCalled();
   });
 
+  // Repositorio que imita al UPDATE condicional de Postgres: solo cambia la fila si sigue sin usar.
+  const ticketRepo = (stored: Record<string, any>) => ({
+    findOne: vi.fn(async () => ({ ...stored })),
+    update: vi.fn(async (where: any, changes: any) => {
+      const allowed: string[] = where.status?._value ?? where.status?.value ?? [];
+      if (where.id !== stored.id || !allowed.includes(stored.status)) return { affected: 0 };
+      Object.assign(stored, changes);
+      return { affected: 1 };
+    }),
+  });
+
   it('EVH-137: cancelar una entrada devuelve el lugar a la venta y es idempotente', async () => {
-    const ticket = { id: 't-1', eventId: 'evt-1', userId: 'user-1', ticketType: 'General', status: 'ISSUED' };
-    const repo = { findOne: vi.fn(async () => ticket), save: vi.fn(async (t: any) => t) };
+    const stored = { id: 't-1', eventId: 'evt-1', userId: 'user-1', ticketType: 'General', status: 'ISSUED' };
     const eventsService = { releaseSale: vi.fn(async () => undefined) };
     const inventory = { restock: vi.fn(async () => undefined) };
-    const service = new TicketsService(repo as any, eventsService as any, inventory as any);
+    const service = new TicketsService(ticketRepo(stored) as any, eventsService as any, inventory as any);
 
     await service.cancel('t-1', { sub: 'user-1', isAdmin: false });
+    expect(stored.status).toBe('CANCELLED');
     expect(eventsService.releaseSale).toHaveBeenCalledWith('evt-1', 'General', 1);
     expect(inventory.restock).toHaveBeenCalledWith('evt-1', 1);
 
     await service.cancel('t-1', { sub: 'user-1', isAdmin: false });
     expect(eventsService.releaseSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('dos cancelaciones simultáneas devuelven el lugar una sola vez (antes, dos veces)', async () => {
+    const stored = { id: 't-1', eventId: 'evt-1', userId: 'user-1', ticketType: 'General', status: 'ISSUED' };
+    const eventsService = { releaseSale: vi.fn(async () => undefined) };
+    const inventory = { restock: vi.fn(async () => undefined) };
+    const service = new TicketsService(ticketRepo(stored) as any, eventsService as any, inventory as any);
+
+    const results = await Promise.all([
+      service.cancel('t-1', { sub: 'user-1', isAdmin: false }),
+      service.cancel('t-1', { sub: 'user-1', isAdmin: true }),
+    ]);
+    expect(results.every(ticket => ticket.status === 'CANCELLED')).toBe(true);
+    expect(eventsService.releaseSale).toHaveBeenCalledTimes(1);
+    expect(inventory.restock).toHaveBeenCalledTimes(1);
+  });
+
+  it('si falla la devolución del cupo, la entrada no queda cancelada (misma transacción)', async () => {
+    const stored = { id: 't-1', eventId: 'evt-1', userId: 'user-1', ticketType: 'General', status: 'ISSUED' };
+    const repo = ticketRepo(stored);
+    const eventsService = { releaseSale: vi.fn(async () => { throw new Error('falla de base'); }) };
+    // DataSource que deshace los cambios de la entrada si la transacción falla.
+    const dataSource = {
+      transaction: async (work: (manager: any) => Promise<unknown>) => {
+        const snapshot = { ...stored };
+        try {
+          return await work({ getRepository: () => repo });
+        } catch (error) {
+          Object.assign(stored, snapshot);
+          throw error;
+        }
+      },
+    };
+    const service = new TicketsService(repo as any, eventsService as any, undefined, dataSource as any);
+
+    await expect(service.cancel('t-1', { sub: 'user-1', isAdmin: false })).rejects.toThrow('falla de base');
+    expect(stored.status).toBe('ISSUED');
   });
 
   it('EVH-137: el staff ya no lista las entradas de cualquier usuario', () => {

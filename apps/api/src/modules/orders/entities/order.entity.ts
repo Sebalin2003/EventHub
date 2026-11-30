@@ -52,6 +52,11 @@ export class Order {
   @Column({ type: 'varchar', length: 64, nullable: true, unique: true })
   mpPaymentId?: string | null;
 
+  // Medio con el que se cobró la orden. Un pago de Mercado Pago que llega para una orden ya cobrada
+  // con tarjeta es un segundo cobro y se devuelve (antes se daba por resuelto y quedaba retenido).
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  paymentMethod?: 'card' | 'mercadopago' | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

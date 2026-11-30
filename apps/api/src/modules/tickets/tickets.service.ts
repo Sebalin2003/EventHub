@@ -9,7 +9,7 @@ import {
 import { EventsService } from '../events/events.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository, type EntityManager } from 'typeorm';
+import { DataSource, In, Repository, type EntityManager } from 'typeorm';
 import { Ticket, TicketStatus } from './entities/ticket.entity.js';
 import { randomBytes } from 'crypto';
 
@@ -27,6 +27,8 @@ export class TicketsService {
     private readonly ticketsRepository: Repository<Ticket>,
     @Optional() private readonly eventsService?: EventsService,
     @Optional() private readonly inventory?: InventoryService,
+    // Sin @Optional: si la inyección falla, la app no arranca (con @Optional quedaba undefined y no había transacción).
+    private readonly dataSource?: DataSource,
   ) {}
 
   async emit(
@@ -104,17 +106,39 @@ export class TicketsService {
 
     if (ticket.status === TicketStatus.CANCELLED) return ticket;
 
+    // El lugar vuelve a la venta (el dinero se devuelve por orden con PATCH /orders/:id/refund).
+    // UPDATE condicional + devolución del cupo en UNA transacción: solo la petición que realmente
+    // cambió el estado devuelve el lugar. Antes, dos cancelaciones simultáneas lo devolvían dos veces
+    // y un fallo al final dejaba la entrada cancelada sin devolver el cupo.
+    const cancelAndRelease = async (manager?: EntityManager) => {
+      const repo = manager ? manager.getRepository(Ticket) : this.ticketsRepository;
+      const result = await repo.update(
+        { id: ticket.id, status: In(UNUSED_STATUSES) },
+        { status: TicketStatus.CANCELLED },
+      );
+      if (!result.affected) return false;
+      await this.eventsService?.releaseSale(ticket.eventId, ticket.ticketType ?? '', 1, ...(manager ? [manager] : []));
+      return true;
+    };
+    const changed = this.dataSource
+      ? await this.dataSource.transaction(manager => cancelAndRelease(manager))
+      : await cancelAndRelease();
+
+    if (!changed) {
+      // Otra petición la cambió primero: si la canceló, es idempotente; si la usó, es un conflicto.
+      const current = await this.findByIdOrCode(ticket.id);
+      if (current?.status === TicketStatus.CANCELLED) return current;
+      throw new ConflictException('Transición inválida: No se puede cancelar un ticket que ya fue utilizado');
+    }
+
     ticket.status = TicketStatus.CANCELLED;
-    const saved = await this.ticketsRepository.save(ticket);
-    // El lugar vuelve a la venta (antes quedaba perdido). El dinero se devuelve por orden con PATCH /orders/:id/refund,
-    // que ya no vuelve a descontar las entradas canceladas acá.
+    // El inventario en memoria no participa de la transacción: se ajusta después de confirmarla.
     try {
-      await this.eventsService?.releaseSale(ticket.eventId, ticket.ticketType ?? '', 1);
       await this.inventory?.restock(ticket.eventId, 1);
     } catch (error) {
-      this.logger.error(`Entrada ${ticket.id} cancelada, pero no se pudo devolver el cupo: ${(error as Error).message}`);
+      this.logger.error(`Entrada ${ticket.id} cancelada: no se pudo reponer el inventario: ${(error as Error).message}`);
     }
-    return saved;
+    return ticket;
   }
 
   async useTicket(id: string): Promise<Ticket> {
@@ -159,6 +183,26 @@ export class TicketsService {
       { status: TicketStatus.CANCELLED },
     );
     return result.affected ?? 0;
+  }
+
+  /**
+   * Como cancelByOrder, pero devuelve las entradas que ESTA operación canceló (UPDATE ... RETURNING).
+   * El reembolso devuelve el cupo de esas y no de una lectura previa: si el comprador cancela una
+   * entrada al mismo tiempo, el lugar no se devuelve dos veces.
+   */
+  async cancelUnusedByOrder(
+    orderId: string,
+    manager?: EntityManager,
+  ): Promise<Array<Pick<Ticket, 'id' | 'eventId' | 'ticketType'>>> {
+    const repo = manager ? manager.getRepository(Ticket) : this.ticketsRepository;
+    const result = await repo
+      .createQueryBuilder()
+      .update(Ticket)
+      .set({ status: TicketStatus.CANCELLED })
+      .where('"orderId" = :orderId AND status IN (:...statuses)', { orderId, statuses: UNUSED_STATUSES })
+      .returning(['id', 'eventId', 'ticketType'])
+      .execute();
+    return (result.raw ?? []) as Array<Pick<Ticket, 'id' | 'eventId' | 'ticketType'>>;
   }
 
   /**

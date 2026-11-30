@@ -39,6 +39,23 @@ export async function loginWithDemo(page: Page, role: 'Asistente' | 'Organizador
   await page.getByRole('button', { name: new RegExp(`Entrar como ${role}`) }).click()
 }
 
+/**
+ * Crea un comprador nuevo por API e inicia sesión con él. Los tests que compran lo usan porque la API limita
+ * las entradas por persona y evento: con una cuenta seed fija, varias corridas sobre la misma base
+ * (Docker local) terminaban rechazadas por el límite.
+ */
+export async function loginAsNewBuyer(page: Page, prefix: string) {
+  const email = `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@eventhub.test`
+  const password = 'clave-segura-e2e'
+  const register = await page.request.post('/api/auth/register', {
+    data: { email, password, firstName: 'Comprador', lastName: 'E2E' },
+  })
+  expect(register.status(), 'el alta del comprador debe persistir en la API real').toBe(201)
+  await gotoHome(page)
+  await loginWithCredentials(page, email, password)
+  return email
+}
+
 export async function loginWithCredentials(page: Page, email: string, password = 'password') {
   await openLogin(page)
   await page.getByRole('button', { name: 'Con credenciales' }).click()

@@ -203,4 +203,34 @@ describe.sequential('Reglas de negocio de la auditoría (PostgreSQL y RabbitMQ r
     [{ registered }] = await dataSource.query('SELECT registered FROM events WHERE id = $1', [event.id]);
     expect(registered).toBe(0);
   });
+
+  it('cancelaciones simultáneas de la misma entrada devuelven su lugar una sola vez', async () => {
+    const event = await publishedEvent();
+    const order = (await buy(event.id, 2).expect(201)).body;
+    const paid = (await payByCard(order.id).expect(201)).body;
+    const ticketId = paid.tickets[0].id;
+
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => request(API()).patch(`/tickets/${ticketId}/cancel`).set(as(buyerToken))),
+    );
+    expect(responses.every(response => response.status === 200)).toBe(true);
+    const [{ registered }] = await dataSource.query('SELECT registered FROM events WHERE id = $1', [event.id]);
+    expect(registered).toBe(1);
+    const [{ sold }] = await dataSource.query(
+      `SELECT (t->>'sold')::int AS sold FROM events, jsonb_array_elements("ticketTypes") t WHERE id = $1`,
+      [event.id],
+    );
+    expect(sold).toBe(1);
+  });
+
+  it('una orden no puede mezclar entradas de dos eventos', async () => {
+    const first = await publishedEvent();
+    const second = await publishedEvent();
+    const response = await request(API())
+      .post('/orders')
+      .set(as(buyerToken))
+      .send({ items: [{ eventId: first.id, ticketType: 'General', quantity: 1 }, { eventId: second.id, ticketType: 'General', quantity: 1 }] })
+      .expect(400);
+    expect(response.body.detail).toContain('un mismo evento');
+  });
 });

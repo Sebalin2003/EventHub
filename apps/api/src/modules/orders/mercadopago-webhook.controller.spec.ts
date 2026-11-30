@@ -32,21 +32,53 @@ describe('Webhook de Mercado Pago', () => {
     expect(isValidMercadoPagoSignature({ secret: 'clave', signature: 'ts=1,v1=zz', dataId: '123456' })).toBe(false);
   });
 
-  it('procesa avisos de pago (formato nuevo y formato con query string)', async () => {
-    await expect(controller.webhook({ type: 'payment', data: { id: '123456' } }, {})).resolves.toEqual({
-      received: true,
-      processed: true,
-      status: 'paid',
-    });
+  it('procesa avisos de pago (formato nuevo y formato con query string) y no revela el resultado', async () => {
+    await expect(controller.webhook({ type: 'payment', data: { id: '123456' } }, {})).resolves.toEqual({ received: true });
     await controller.webhook({}, { topic: 'payment', id: '654321' });
     expect(ordersService.handleMercadoPagoNotification).toHaveBeenNthCalledWith(1, '123456');
     expect(ordersService.handleMercadoPagoNotification).toHaveBeenNthCalledWith(2, '654321');
+
+    // Pagada, rechazada u orden inexistente: la respuesta es idéntica (el detalle va al log).
+    ordersService.handleMercadoPagoNotification.mockResolvedValueOnce({ processed: false, status: 'order_not_found' });
+    await expect(controller.webhook({ type: 'payment', data: { id: '1' } }, {})).resolves.toEqual({ received: true });
   });
 
   it('acepta sin procesar los avisos que no son de pagos o traen un id inválido', async () => {
-    await expect(controller.webhook({ type: 'merchant_order', data: { id: '1' } }, {})).resolves.toEqual({ received: true, processed: false });
-    await expect(controller.webhook({ type: 'payment', data: { id: '../orders' } }, {})).resolves.toEqual({ received: true, processed: false });
+    await expect(controller.webhook({ type: 'merchant_order', data: { id: '1' } }, {})).resolves.toEqual({ received: true });
+    await expect(controller.webhook({ type: 'payment', data: { id: '../orders' } }, {})).resolves.toEqual({ received: true });
     expect(ordersService.handleMercadoPagoNotification).not.toHaveBeenCalled();
+  });
+
+  describe('en producción', () => {
+    const saved = { env: process.env.NODE_ENV, url: process.env.MP_NOTIFICATION_URL };
+    beforeEach(() => {
+      process.env.NODE_ENV = 'production';
+    });
+    afterEach(() => {
+      process.env.NODE_ENV = saved.env;
+      if (saved.url === undefined) delete process.env.MP_NOTIFICATION_URL;
+      else process.env.MP_NOTIFICATION_URL = saved.url;
+    });
+
+    it('sin MP_WEBHOOK_SECRET rechaza todos los avisos (antes los procesaba sin verificar)', async () => {
+      await expect(controller.webhook({ type: 'payment', data: { id: '123456' } }, {})).rejects.toThrow(UnauthorizedException);
+      await expect(controller.webhook({ type: 'merchant_order', data: { id: '1' } }, {})).rejects.toThrow(UnauthorizedException);
+      expect(ordersService.handleMercadoPagoNotification).not.toHaveBeenCalled();
+    });
+
+    it('no arranca si se publica el webhook (MP_NOTIFICATION_URL) sin la clave', () => {
+      process.env.MP_NOTIFICATION_URL = 'https://api.eventhub.test/payments/mercadopago/webhook';
+      expect(() => controller.onModuleInit()).toThrow('MP_WEBHOOK_SECRET es obligatorio');
+
+      process.env.MP_WEBHOOK_SECRET = 'clave';
+      expect(() => controller.onModuleInit()).not.toThrow();
+    });
+
+    it('con la clave acepta avisos firmados', async () => {
+      process.env.MP_WEBHOOK_SECRET = 'clave';
+      await controller.webhook({ type: 'payment', data: { id: '123456' } }, {}, sign('clave', '123456', 'req-1', '1700000000'), 'req-1');
+      expect(ordersService.handleMercadoPagoNotification).toHaveBeenCalledWith('123456');
+    });
   });
 
   it('con MP_WEBHOOK_SECRET configurado rechaza avisos sin firma válida', async () => {

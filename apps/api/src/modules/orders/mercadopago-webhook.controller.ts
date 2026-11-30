@@ -5,6 +5,8 @@ import {
   HttpCode,
   HttpStatus,
   Injectable,
+  Logger,
+  OnModuleInit,
   Post,
   Query,
   UnauthorizedException,
@@ -54,8 +56,17 @@ export function isValidMercadoPagoSignature(input: {
  * No confía en el cuerpo del aviso: solo toma el id del pago y lo consulta en Mercado Pago.
  */
 @Controller('payments/mercadopago')
-export class MercadoPagoWebhookController {
+export class MercadoPagoWebhookController implements OnModuleInit {
+  private readonly logger = new Logger(MercadoPagoWebhookController.name);
+
   constructor(private readonly ordersService: OrdersService) {}
+
+  /** En producción, publicar el webhook (MP_NOTIFICATION_URL) sin la clave para verificar la firma es un error de configuración. */
+  onModuleInit() {
+    if (isProduction() && process.env.MP_NOTIFICATION_URL?.trim() && !process.env.MP_WEBHOOK_SECRET?.trim()) {
+      throw new Error('MP_WEBHOOK_SECRET es obligatorio en producción cuando MP_NOTIFICATION_URL está configurado');
+    }
+  }
 
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
@@ -68,18 +79,31 @@ export class MercadoPagoWebhookController {
   ) {
     const type = body?.type ?? body?.topic ?? query?.type ?? query?.topic;
     const rawId = body?.data?.id ?? query?.['data.id'] ?? query?.id;
-    // Otros avisos (merchant_order, pruebas del panel, etc.) se aceptan sin hacer nada para que MP no reintente.
-    if (type !== 'payment' || rawId === undefined || rawId === null) return { received: true, processed: false };
 
-    const paymentId = String(rawId);
-    if (!/^\d{1,20}$/.test(paymentId)) return { received: true, processed: false };
-
+    // La firma se verifica antes de mirar el contenido. En producción es obligatoria: sin clave no hay
+    // firma válida posible y se rechaza todo (antes, sin MP_WEBHOOK_SECRET, se procesaba cualquier aviso).
     const secret = process.env.MP_WEBHOOK_SECRET?.trim();
-    if (secret && !isValidMercadoPagoSignature({ secret, signature, requestId, dataId: paymentId })) {
-      throw new UnauthorizedException('Firma de Mercado Pago inválida');
+    if (secret || isProduction()) {
+      const dataId = rawId === undefined || rawId === null ? '' : String(rawId);
+      if (!secret || !isValidMercadoPagoSignature({ secret, signature, requestId, dataId })) {
+        throw new UnauthorizedException('Firma de Mercado Pago inválida');
+      }
     }
 
+    // La respuesta es siempre la misma: el resultado (pagada, rechazada, orden inexistente…) solo va al log,
+    // para no revelar el estado interno a quien llame al endpoint público.
+    const accepted = { received: true };
+    // Otros avisos (merchant_order, pruebas del panel, etc.) se aceptan sin hacer nada para que MP no reintente.
+    if (type !== 'payment' || rawId === undefined || rawId === null) return accepted;
+    const paymentId = String(rawId);
+    if (!/^\d{1,20}$/.test(paymentId)) return accepted;
+
     const result = await this.ordersService.handleMercadoPagoNotification(paymentId);
-    return { received: true, ...result };
+    this.logger.log(`Webhook de Mercado Pago, pago ${paymentId}: ${result.status}`);
+    return accepted;
   }
+}
+
+function isProduction() {
+  return process.env.NODE_ENV === 'production';
 }

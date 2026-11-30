@@ -30,7 +30,7 @@ import { PaymentsService } from '../payments/payments.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { OutboxService } from '../../common/broker/outbox.service.js';
 import { UserRole } from '../identity/entities/user.entity.js';
-import { TicketStatus } from '../tickets/entities/ticket.entity.js';
+import { TicketStatus, type Ticket } from '../tickets/entities/ticket.entity.js';
 
 export type Buyer = { sub: string; email: string };
 export type Actor = { sub: string; role?: string };
@@ -199,6 +199,11 @@ export class OrdersService {
         lines.set(key, item);
       }
       items = [...lines.values()];
+      // Una orden = un evento (como la arma la web). Con varios eventos, cancelar uno reembolsaba
+      // la orden entera, incluidas entradas de otro evento y quizá de otro organizador.
+      if (new Set(items.map(item => item.eventId)).size > 1) {
+        throw new BadRequestException('Una orden solo puede incluir entradas de un mismo evento');
+      }
       await this.assertTicketsPerUserLimit(userId, items, perEventLimit);
 
       try {
@@ -412,6 +417,7 @@ export class OrdersService {
     }
 
     // Fase 3: Confirmar holds, pasar a PAID, registrar venta, emitir tickets y encolar outbox en la misma transacción.
+    order.paymentMethod = 'card';
     return this.finalizePaidOrder(order, buyer);
   }
 
@@ -506,8 +512,9 @@ export class OrdersService {
     const payments = this.requireMercadoPago();
 
     const existing = await this.findOne(orderId, buyer.sub);
-    // Reintento con el mismo pago (u orden pagada antes de registrar mpPaymentId): idempotente, sin llamar a MP.
-    if (existing.status === OrderStatus.PAID && (!existing.mpPaymentId || existing.mpPaymentId === paymentId)) {
+    // Reintento con el mismo pago (u orden histórica sin datos de cobro): idempotente, sin llamar a MP.
+    // Una orden cobrada con tarjeta NO entra acá: el pago de MP se consulta y, si está aprobado, se devuelve.
+    if (existing.status === OrderStatus.PAID && (existing.mpPaymentId === paymentId || this.isLegacyPaidOrder(existing))) {
       return this.withOrderTickets(existing, buyer.sub);
     }
 
@@ -597,8 +604,13 @@ export class OrdersService {
       }
 
       if (order.status === OrderStatus.PAID) {
-        if (!order.mpPaymentId || order.mpPaymentId === mpPayment.id) return { kind: 'paid', order };
-        return { kind: 'refund', reason: 'Esta orden ya estaba pagada con otro pago.' };
+        if (order.mpPaymentId === mpPayment.id || this.isLegacyPaidOrder(order)) return { kind: 'paid', order };
+        return {
+          kind: 'refund',
+          reason: order.paymentMethod === 'card'
+            ? 'Esta orden ya estaba pagada con tarjeta.'
+            : 'Esta orden ya estaba pagada con otro pago.',
+        };
       }
       if (order.status === OrderStatus.PROCESSING) {
         throw new ServiceUnavailableException('La orden se está procesando con otro medio de pago. Reintentá en unos segundos.');
@@ -632,6 +644,7 @@ export class OrdersService {
       }
 
       order.mpPaymentId = mpPayment.id;
+      order.paymentMethod = 'mercadopago';
       const paid = await this.finalizePaidOrder(order, buyer, manager);
       return { kind: 'paid', order, tickets: paid.tickets };
     });
@@ -641,6 +654,15 @@ export class OrdersService {
     }
     if (settlement.tickets) return { ...settlement.order, tickets: settlement.tickets };
     return this.withOrderTickets(settlement.order, buyer.sub);
+  }
+
+  /**
+   * Orden pagada antes de que se registraran `mpPaymentId` y `paymentMethod`: no se sabe con qué se cobró,
+   * así que un pago de Mercado Pago con su referencia se toma como el original (devolverlo podría dejar
+   * entradas válidas sin cobro). Toda orden pagada desde este cambio tiene `paymentMethod`.
+   */
+  private isLegacyPaidOrder(order: Order): boolean {
+    return !order.mpPaymentId && !order.paymentMethod;
   }
 
   private async lockOrderForUpdate(orderId: string, manager?: EntityManager): Promise<Order> {
@@ -827,8 +849,16 @@ export class OrdersService {
 
       // Se devuelve el cupo de las entradas que seguían activas: las que el comprador ya liberó
       // (PATCH /tickets/:id/cancel) devolvieron su lugar en ese momento y no se descuentan dos veces.
-      const stillActive = issued.filter(ticket => ticket.status !== TicketStatus.CANCELLED);
-      if (this.tickets) await this.tickets.cancelByOrder(order.id, ...(manager ? [manager] : []));
+      // Con cancelUnusedByOrder se usan las entradas que ESTE reembolso canceló (UPDATE ... RETURNING),
+      // no una lectura previa: una cancelación simultánea de una entrada no devuelve su lugar dos veces.
+      let stillActive: Array<Pick<Ticket, 'eventId' | 'ticketType'>> = issued.filter(
+        ticket => ticket.status !== TicketStatus.CANCELLED,
+      );
+      if (this.tickets && typeof this.tickets.cancelUnusedByOrder === 'function') {
+        stillActive = await this.tickets.cancelUnusedByOrder(order.id, ...(manager ? [manager] : []));
+      } else if (this.tickets) {
+        await this.tickets.cancelByOrder(order.id, ...(manager ? [manager] : []));
+      }
       for (const item of order.items ?? []) {
         const quantity = issued.length > 0
           ? Math.min(
@@ -879,10 +909,18 @@ export class OrdersService {
     const affected = await this.orderRepo
       .createQueryBuilder('order')
       .innerJoin('order.items', 'item', 'item.eventId = :eventId', { eventId })
+      .leftJoinAndSelect('order.items', 'allItems')
       .where('order.status IN (:...statuses)', { statuses: [OrderStatus.PENDING, OrderStatus.PAID] })
       .getMany();
 
     for (const order of affected) {
+      // Desde este cambio cada orden es de un solo evento. Una orden anterior con varios eventos no se
+      // reembolsa entera (anularía entradas de otros eventos): queda contada para revisión manual.
+      if ((order.items ?? []).some(item => item.eventId !== eventId)) {
+        result.failedOrders += 1;
+        this.logger.error(`Evento ${eventId} cancelado: la orden ${order.id} incluye otros eventos; requiere revisión manual`);
+        continue;
+      }
       try {
         if (order.status === OrderStatus.PENDING) {
           await this.runInTransaction(async manager => {

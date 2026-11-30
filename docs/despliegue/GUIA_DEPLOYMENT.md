@@ -83,7 +83,7 @@ Si deseas activar la mensajería asíncrona real y la cola de mensajes muertos (
 | `MP_ACCESS_TOKEN` | Access token de Mercado Pago (`TEST-...` para sandbox) | *(Opcional)* Habilita el pago con Mercado Pago. Sin él la web avisa que no está disponible y se paga con tarjeta. |
 | `MP_SANDBOX` | `true` o `false` | *(Opcional)* Fuerza el link de sandbox o el productivo. Si no se define, se usa sandbox con tokens `TEST-`. |
 | `MP_NOTIFICATION_URL` | `https://<URL pública de la API>/payments/mercadopago/webhook` | *(Opcional, recomendado)* Webhook: confirma la orden aunque el comprador cierre el navegador o el pago se acredite más tarde. Debe ser `https`. |
-| `MP_WEBHOOK_SECRET` | Clave secreta del webhook (panel de Mercado Pago → Webhooks) | *(Opcional, recomendado)* Si está definida, se rechazan los avisos sin firma `x-signature` válida. |
+| `MP_WEBHOOK_SECRET` | Clave secreta del webhook (panel de Mercado Pago → Webhooks) | Con `NODE_ENV=production` es **obligatoria** para usar el webhook: la API no arranca si se define `MP_NOTIFICATION_URL` sin ella, y rechaza todo aviso sin firma `x-signature` válida. En desarrollo es opcional. |
 
 5. **Generar URL pública para la API:**
    - En **Settings** $\rightarrow$ sección **Networking**.

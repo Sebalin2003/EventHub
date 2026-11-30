@@ -223,10 +223,11 @@ describe.sequential('Mercado Pago Checkout Pro (API de MP simulada, resto real)'
     const order = await newOrder();
     const paymentId = mpPays({ external_reference: order.id, transaction_amount: Number(order.total) });
 
+    // La respuesta no revela el resultado: se verifica en la base.
     const first = await request(API()).post('/payments/mercadopago/webhook').send({ type: 'payment', data: { id: paymentId } }).expect(200);
-    expect(first.body).toMatchObject({ received: true, processed: true, status: 'paid' });
+    expect(first.body).toEqual({ received: true });
     const again = await request(API()).post(`/payments/mercadopago/webhook?type=payment&data.id=${paymentId}`).send({}).expect(200);
-    expect(again.body).toMatchObject({ status: 'already_paid' });
+    expect(again.body).toEqual({ received: true });
 
     expect(await dbOrder(order.id)).toMatchObject({ status: 'paid', mpPaymentId: paymentId });
     expect(await ticketsOf(order.id)).toBe(1);
@@ -235,9 +236,27 @@ describe.sequential('Mercado Pago Checkout Pro (API de MP simulada, resto real)'
     await confirm(order.id, paymentId).expect(201);
     expect(await ticketsOf(order.id)).toBe(1);
 
-    // Avisos que no son de EventHub o de pagos inexistentes se aceptan sin efecto (MP no reintenta).
+    // Avisos de pagos inexistentes se aceptan sin efecto (MP no reintenta) y con la misma respuesta.
     const unknown = await request(API()).post('/payments/mercadopago/webhook').send({ type: 'payment', data: { id: '1' } }).expect(200);
-    expect(unknown.body).toMatchObject({ processed: false });
+    expect(unknown.body).toEqual({ received: true });
+  });
+
+  it('segundo cobro: una orden pagada con tarjeta devuelve el pago de Mercado Pago que llega después (vuelta y webhook)', async () => {
+    const order = await newOrder();
+    await request(API()).post(`/orders/${order.id}/pay`).set(auth()).send({ card: '4242424242424242' }).expect(201);
+    expect(await dbOrder(order.id)).toMatchObject({ status: 'paid', mpPaymentId: null });
+
+    const viaReturn = mpPays({ external_reference: order.id, transaction_amount: Number(order.total) });
+    const response = await confirm(order.id, viaReturn).expect(409);
+    expect(response.body.detail).toContain('ya estaba pagada con tarjeta');
+    expect(mp.refunds).toContain(viaReturn);
+
+    const viaWebhook = mpPays({ external_reference: order.id, transaction_amount: Number(order.total) });
+    await request(API()).post('/payments/mercadopago/webhook').send({ type: 'payment', data: { id: viaWebhook } }).expect(200);
+    expect(mp.refunds).toContain(viaWebhook);
+
+    expect(await dbOrder(order.id)).toMatchObject({ status: 'paid', mpPaymentId: null });
+    expect(await ticketsOf(order.id)).toBe(1);
   });
 
   it('EVH-129: un segundo pago de una orden ya pagada y un pago de una orden cancelada se devuelven', async () => {

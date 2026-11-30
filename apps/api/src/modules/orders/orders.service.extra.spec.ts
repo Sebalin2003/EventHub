@@ -165,9 +165,6 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
     });
 
     it('libera los holds ya tomados si falla una reserva posterior', async () => {
-      eventDao.findOne
-        .mockResolvedValueOnce(makeEvent())
-        .mockResolvedValueOnce(makeEvent({ id: 'evt-2', ticketTypes: [{ id: 'tt-9', name: 'General', price: 10, totalQuantity: 5, sold: 0 }] }));
       inventory.createHold
         .mockResolvedValueOnce({ id: 'hold-1', expiresAt: '2026-01-01T00:00:00.000Z' })
         .mockRejectedValueOnce(new ConflictException('no stock'));
@@ -176,12 +173,28 @@ describe('OrdersService - cobertura de flujo de negocio (Eje B)', () => {
         service.create('user-1', {
           items: [
             { eventId: 'evt-1', ticketType: 'General', quantity: 1 },
-            { eventId: 'evt-2', ticketType: 'General', quantity: 1 },
+            { eventId: 'evt-1', ticketType: 'VIP', quantity: 1 },
           ],
         } as any),
       ).rejects.toThrow(ConflictException);
 
       expect(inventory.releaseHold).toHaveBeenCalledWith('evt-1', 'hold-1', 'user-1');
+    });
+
+    it('rechaza una orden con entradas de más de un evento (cancelar uno no debe tocar al otro)', async () => {
+      eventDao.findOne
+        .mockResolvedValueOnce(makeEvent())
+        .mockResolvedValueOnce(makeEvent({ id: 'evt-2', ticketTypes: [{ id: 'tt-9', name: 'General', price: 10, totalQuantity: 5, sold: 0 }] }));
+
+      await expect(
+        service.create('user-1', {
+          items: [
+            { eventId: 'evt-1', ticketType: 'General', quantity: 1 },
+            { eventId: 'evt-2', ticketType: 'General', quantity: 1 },
+          ],
+        } as any),
+      ).rejects.toThrow('un mismo evento');
+      expect(inventory.createHold).not.toHaveBeenCalled();
     });
 
     it('no falla si el broker no está disponible al crear la orden', async () => {
